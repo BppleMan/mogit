@@ -8,7 +8,8 @@ use crate::commands::deploy_command::DeployCommand;
 use crate::commands::manual_command::ManualCommand;
 use crate::config::Config;
 use clap::{Parser, Subcommand};
-use color_eyre::eyre::{Context, eyre};
+use color_eyre::eyre::eyre;
+use std::env;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Parser)]
@@ -16,6 +17,8 @@ pub struct AllCli {
     #[clap(subcommand)]
     pub command: Option<Commands>,
 
+    #[arg(long, short)]
+    pub cwd: Option<PathBuf>,
     pub args: Vec<String>,
 }
 
@@ -29,15 +32,14 @@ fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
 
     let cli = AllCli::parse();
-
-    let cwd = std::env::current_dir()
-        .with_context(|| eyre!("failed to get current working directory"))?;
-    let config = Config::from_config_path(search_project_dir(&cwd)?)?;
+    let cwd = cli.cwd.map_or_else(env::current_dir, Ok)?;
+    println!("{}", cwd.display());
+    let mut config = Config::from_config_path(search_project_dir(&cwd)?)?;
     println!("{:#?}", config);
 
     match cli.command {
-        None => ManualCommand::new(cli.args).run(&config),
-        Some(Commands::Deploy(deploy_command)) => deploy_command.run(&config),
+        None => ManualCommand::new(cli.args).run(&mut config),
+        Some(Commands::Deploy(deploy_command)) => deploy_command.run(&mut config),
     }?;
 
     Ok(())

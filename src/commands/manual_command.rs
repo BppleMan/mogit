@@ -16,17 +16,17 @@ impl ManualCommand {
 }
 
 impl Command for ManualCommand {
-    fn run(self, config: &Config) -> color_eyre::Result<()> {
+    fn run(self, config: &mut Config) -> color_eyre::Result<()> {
         if self.args.is_empty() {
             return Err(eyre!("No arguments provided for git command"));
         }
-        let cwd = &config.config_path;
         let args_string = self.args.join(" ");
         for module in &config.modules {
-            print_section(module.as_path().to_str().unwrap(), 5, None);
-            println!("Running {} command...", args_string);
+            let cwd = config.project_dir()?.join(module);
+            print_section(module.as_path().to_str().unwrap(), 5, Some(40));
+            println!("Running [{}] ......", args_string);
             let mut child = std::process::Command::new("zsh");
-            child.arg("-c").args(&self.args).current_dir(cwd);
+            child.arg("-c").arg(self.args.join(" ")).current_dir(cwd);
             child.spawn()?.wait()?;
         }
         Ok(())
