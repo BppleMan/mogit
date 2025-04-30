@@ -149,9 +149,22 @@ pub fn merge_base_count(
     Ok(count)
 }
 
+pub fn is_ancestor(
+    from: impl AsRef<str>,
+    to: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<bool> {
+    let output = build_git_command(
+        vec!["merge-base", "--is-ancestor", from.as_ref(), to.as_ref()],
+        &cwd,
+    )
+    .output()?;
+    Ok(output.status.success())
+}
+
 #[cfg(test)]
 mod test {
-    use crate::git_wrapper::{merge_base, merge_base_count, rev_list_count};
+    use crate::git_wrapper::{is_ancestor, merge_base, merge_base_count, rev_list_count};
 
     #[test]
     pub fn test_merge_base() -> color_eyre::Result<()> {
@@ -176,6 +189,25 @@ mod test {
         )?;
         println!("{}", count);
 
+        Ok(())
+    }
+
+    #[test]
+    pub fn test_is_ancestor() -> color_eyre::Result<()> {
+        color_eyre::install()?;
+        let is_ancestor = is_ancestor(
+            "master-invite_code",
+            "test",
+            "/Users/bppleman/liaoyu/liaoyu-user",
+        )?;
+        println!("{}", is_ancestor);
+
+        let is_ancestor = crate::git_wrapper::is_ancestor(
+            "master-invite_code",
+            "uat",
+            "/Users/bppleman/liaoyu/liaoyu-user",
+        )?;
+        println!("{}", is_ancestor);
         Ok(())
     }
 }

@@ -14,6 +14,8 @@ pub struct Config {
     pub last_selected_from: usize,
     #[serde(default)]
     pub last_selected_to: usize,
+    pub main_branch: String,
+    pub prod_branch: String,
 }
 
 impl Config {
