@@ -1,5 +1,6 @@
 pub mod deploy_command;
 pub mod manual_command;
+pub mod squash_command;
 
 use crate::config::Config;
 use clap_derive::Args;

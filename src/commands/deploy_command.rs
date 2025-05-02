@@ -1,7 +1,7 @@
 use crate::commands::{Command, CommonArgs};
 use crate::config::Config;
 use crate::git_wrapper::{
-    checkout, is_ancestor, list_branches, merge, merge_base_count, pull, push,
+    checkout, is_ancestor, list_branches_with_config, merge, merge_base_count, pull, push,
 };
 use crate::print::print_section;
 use clap_derive::Args;
@@ -16,15 +16,7 @@ pub struct DeployCommand {
 
 impl DeployCommand {
     pub fn deploy(&self, config: &mut Config) -> color_eyre::Result<()> {
-        let project_dir = config.project_dir()?;
-        let branches = list_branches(project_dir.join(&config.modules[0]))?
-            .into_iter()
-            .enumerate()
-            .map(|(i, b)| BranchOption {
-                index: i,
-                branch: b,
-            })
-            .collect::<Vec<_>>();
+        let branches = list_branches_with_config(config)?;
         let selected_feature_branch =
             select_branch("选择功能分支", config.last_selected_from, branches.clone())?;
         let selected_target_branch =
@@ -42,7 +34,7 @@ impl DeployCommand {
             let cwd = config.project_dir()?.join(module);
             checkout(&args.to, &cwd)?;
             pull(&cwd)?;
-            let count = merge_base_count(&args.from, "master", &cwd)?;
+            let count = merge_base_count(&args.from, &config.main_branch, &cwd)?;
             if count == 0 {
                 println!("没有新的提交需要合并");
             }

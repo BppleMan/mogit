@@ -6,6 +6,7 @@ mod print;
 use crate::commands::Command;
 use crate::commands::deploy_command::DeployCommand;
 use crate::commands::manual_command::ManualCommand;
+use crate::commands::squash_command::SquashCommand;
 use crate::config::Config;
 use clap::{Parser, Subcommand};
 use color_eyre::eyre::eyre;
@@ -26,6 +27,7 @@ pub struct AllCli {
 pub enum Commands {
     // Git(GitCommand),
     Deploy(DeployCommand),
+    Squash(SquashCommand),
 }
 
 fn main() -> color_eyre::Result<()> {
@@ -40,6 +42,7 @@ fn main() -> color_eyre::Result<()> {
     match cli.command {
         None => ManualCommand::new(cli.args).run(&mut config),
         Some(Commands::Deploy(deploy_command)) => deploy_command.run(&mut config),
+        Some(Commands::Squash(squash_command)) => squash_command.run(&mut config),
     }?;
 
     Ok(())

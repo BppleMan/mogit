@@ -1,3 +1,5 @@
+use crate::commands::deploy_command::BranchOption;
+use crate::config::Config;
 use color_eyre::eyre::eyre;
 use std::fmt::{Display, Formatter};
 use std::path::Path;
@@ -36,6 +38,16 @@ where
         )
         .current_dir(cwd);
     child
+}
+
+pub fn new_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command(vec!["switch", "-c", branch.as_ref()], cwd)
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to create new branch {}", branch.as_ref()));
+    }
+    Ok(())
 }
 
 pub fn checkout(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
@@ -80,6 +92,20 @@ pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Resu
     Ok(())
 }
 
+pub fn reset(
+    to: impl AsRef<str>,
+    mode: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let status = build_git_command(vec!["reset", mode.as_ref(), to.as_ref()], &cwd)
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to reset for {}", to.as_ref()));
+    }
+    Ok(())
+}
+
 pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
     let output = build_git_command(
         vec!["for-each-ref", r#"--format=%(refname:short)"#, "refs/heads"],
@@ -94,6 +120,19 @@ pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
     }
     let branches = String::from_utf8_lossy(&output.stdout);
     Ok(branches.lines().map(|s| s.to_string()).collect())
+}
+
+pub fn list_branches_with_config(config: &Config) -> color_eyre::Result<Vec<BranchOption>> {
+    let project_dir = config.project_dir()?;
+    let branches = list_branches(project_dir.join(&config.modules[0]))?
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| BranchOption {
+            index: i,
+            branch: b,
+        })
+        .collect::<Vec<_>>();
+    Ok(branches)
 }
 
 pub fn merge_base(
@@ -160,6 +199,25 @@ pub fn is_ancestor(
     )
     .output()?;
     Ok(output.status.success())
+}
+
+pub fn interactive_rebase(
+    from: impl AsRef<str>,
+    to: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let point = merge_base(&from, &to, &cwd)?;
+    let status = build_git_command(vec!["rebase", "-i", &point, from.as_ref()], cwd)
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!(
+            "Failed to rebase branch {} into {}",
+            from.as_ref(),
+            to.as_ref()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
