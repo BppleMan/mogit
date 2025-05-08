@@ -1,6 +1,6 @@
 use crate::commands::Command;
 use crate::commands::deploy_command::{BranchOption, select_branch};
-use crate::config::Config;
+use crate::config::{Config, ConfigProtocol};
 use crate::git_wrapper::{
     checkout, interactive_rebase, list_branches_with_config, merge_base_count, new_branch, pull,
     reset,
@@ -13,7 +13,7 @@ pub struct SquashCommand {}
 
 impl Command for SquashCommand {
     fn run(self, config: &mut Config) -> color_eyre::Result<()> {
-        let mut branches = list_branches_with_config(config)?;
+        let branches = list_branches_with_config(config)?;
         println!(
             "{}",
             branches
@@ -26,7 +26,7 @@ impl Command for SquashCommand {
             select_branch("选择功能分支", config.last_selected_from, branches.clone())?;
         // interactive_rebase(&selected_feature_branch.branch, &config.main_branch)?;
         for module in &config.modules {
-            let cwd = config.project_dir()?.join(module);
+            let cwd = config.module_path(module);
             print_section(module.as_path().to_str().unwrap(), 5, Some(40));
             checkout(&config.main_branch, &cwd)?;
             pull(&cwd)?;

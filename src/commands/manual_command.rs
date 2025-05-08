@@ -1,5 +1,5 @@
 use crate::commands::Command;
-use crate::config::Config;
+use crate::config::{Config, ConfigProtocol};
 use crate::print::print_section;
 use clap_derive::Args;
 use color_eyre::eyre::eyre;
@@ -22,7 +22,7 @@ impl Command for ManualCommand {
         }
         let args_string = self.args.join(" ");
         for module in &config.modules {
-            let cwd = config.project_dir()?.join(module);
+            let cwd = config.module_path(module);
             print_section(module.as_path().to_str().unwrap(), 5, Some(40));
             println!("Running [{}] ......", args_string);
             let mut child = std::process::Command::new("zsh");

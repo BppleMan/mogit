@@ -1,7 +1,0 @@
-modules = [
-    "fusu",
-    "fusu-admin",
-    "fusu-user",
-    "fusu-im",
-    "fusu-trade",
-]

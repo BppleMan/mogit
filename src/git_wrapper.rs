@@ -1,5 +1,5 @@
 use crate::commands::deploy_command::BranchOption;
-use crate::config::Config;
+use crate::config::{Config, ConfigProtocol};
 use color_eyre::eyre::eyre;
 use std::fmt::{Display, Formatter};
 use std::path::Path;
@@ -38,6 +38,19 @@ where
         )
         .current_dir(cwd);
     child
+}
+
+pub fn active_branch(cwd: impl AsRef<Path>) -> color_eyre::Result<String> {
+    let output =
+        build_git_command(vec!["symbolic-ref", "--quiet", "--short", "HEAD"], &cwd).output()?;
+    if !output.status.success() {
+        return Err(eyre!(
+            "Failed to get active branch for {}",
+            cwd.as_ref().display()
+        ));
+    }
+    let branch = String::from_utf8_lossy(&output.stdout);
+    Ok(branch.trim().to_string())
 }
 
 pub fn new_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
@@ -81,6 +94,17 @@ pub fn pull(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
     Ok(())
 }
 
+pub fn merge_head(cwd: impl AsRef<Path>) -> color_eyre::Result<Option<String>> {
+    let output =
+        build_git_command(vec!["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd).output()?;
+    if !output.status.success() {
+        Ok(None)
+    } else {
+        let head = String::from_utf8_lossy(&output.stdout);
+        Ok(Some(head.trim().to_string()))
+    }
+}
+
 pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
     let status = build_git_command(vec![GitCommand::Merge], cwd)
         .arg(branch.as_ref())
@@ -88,6 +112,19 @@ pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Resu
         .wait()?;
     if !status.success() {
         return Err(eyre!("Failed to merge branch {}", branch.as_ref()));
+    }
+    Ok(())
+}
+
+pub fn merge_continue(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command(vec!["merge", "--continue"], &cwd)
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!(
+            "Failed to continue merge for {}",
+            cwd.as_ref().display()
+        ));
     }
     Ok(())
 }
@@ -123,8 +160,7 @@ pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
 }
 
 pub fn list_branches_with_config(config: &Config) -> color_eyre::Result<Vec<BranchOption>> {
-    let project_dir = config.project_dir()?;
-    let branches = list_branches(project_dir.join(&config.modules[0]))?
+    let branches = list_branches(config.module_path(&config.modules[0]))?
         .into_iter()
         .enumerate()
         .map(|(i, b)| BranchOption {
@@ -220,9 +256,39 @@ pub fn interactive_rebase(
     Ok(())
 }
 
+pub fn fetch_branches<'a>(
+    branches: impl IntoIterator<Item = &'a BranchOption>,
+    remote: Option<impl AsRef<str>>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let remote = remote
+        .map(|r| r.as_ref().to_string())
+        .unwrap_or("origin".to_string());
+    let branches = branches
+        .into_iter()
+        .map(|b| format!("{}:{}", b.branch, b.branch))
+        .collect::<Vec<_>>();
+    let status = build_git_command(
+        vec!["fetch", &remote]
+            .into_iter()
+            .chain(branches.iter().map(String::as_str))
+            .collect::<Vec<_>>(),
+        &cwd,
+    )
+    .spawn()?
+    .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to fetch branch {:?}", branches));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod test {
-    use crate::git_wrapper::{is_ancestor, merge_base, merge_base_count, rev_list_count};
+    use crate::commands::deploy_command::BranchOption;
+    use crate::git_wrapper::{
+        fetch_branches, is_ancestor, merge_base, merge_base_count, rev_list_count,
+    };
 
     #[test]
     pub fn test_merge_base() -> color_eyre::Result<()> {
@@ -266,6 +332,23 @@ mod test {
             "/Users/bppleman/liaoyu/liaoyu-user",
         )?;
         println!("{}", is_ancestor);
+        Ok(())
+    }
+
+    #[test]
+    pub fn test_fetch_branches() -> color_eyre::Result<()> {
+        color_eyre::install()?;
+
+        fetch_branches(
+            vec![
+                // &BranchOption::new(0, "test"),
+                &BranchOption::new(1, "uat"),
+                &BranchOption::new(2, "master"),
+            ],
+            Option::<&str>::None,
+            "/Users/bppleman/fusu/fusu",
+        )?;
+
         Ok(())
     }
 }

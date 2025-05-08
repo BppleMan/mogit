@@ -1,0 +1,27 @@
+version = "V1"
+project_dir = "/Users/bppleman/CLionProjects/mgit"
+modules = [
+    "liaoyu",
+    "liaoyu-admin",
+    "liaoyu-user",
+    "liaoyu-im",
+    "liaoyu-trade",
+]
+last_selected_from = 8
+last_selected_to = 22
+main_branch = "master"
+prod_branch = "prod"
+need_fetch_branches = [
+    "dev",
+    "test",
+    "uat",
+    "master",
+    "prod",
+]
+last_fetched = [
+    0,
+    1,
+    2,
+    3,
+    4,
+]
