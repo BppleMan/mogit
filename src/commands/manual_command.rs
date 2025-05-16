@@ -1,5 +1,5 @@
 use crate::commands::Command;
-use crate::config::{Config, ConfigProtocol};
+use crate::config::Config;
 use crate::print::print_section;
 use clap_derive::Args;
 use color_eyre::eyre::eyre;

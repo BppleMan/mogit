@@ -1,8 +1,9 @@
-use crate::commands::deploy_command::BranchOption;
-use crate::config::{Config, ConfigProtocol};
+use crate::config::Config;
 use color_eyre::eyre::eyre;
 use std::fmt::{Display, Formatter};
+use std::io::BufRead;
 use std::path::Path;
+use std::process::Stdio;
 
 #[derive(Debug, Clone)]
 pub enum GitCommand {
@@ -159,15 +160,8 @@ pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
     Ok(branches.lines().map(|s| s.to_string()).collect())
 }
 
-pub fn list_branches_with_config(config: &Config) -> color_eyre::Result<Vec<BranchOption>> {
-    let branches = list_branches(config.module_path(&config.modules[0]))?
-        .into_iter()
-        .enumerate()
-        .map(|(i, b)| BranchOption {
-            index: i,
-            branch: b,
-        })
-        .collect::<Vec<_>>();
+pub fn list_branches_with_config(config: &Config) -> color_eyre::Result<Vec<String>> {
+    let branches = list_branches(config.module_path(&config.modules[0]))?;
     Ok(branches)
 }
 
@@ -190,6 +184,8 @@ pub fn merge_base(
     Ok(point.trim().to_string())
 }
 
+/// from..to 的提交数量
+/// from是更早的提交，to是更新的提交
 pub fn rev_list_count(
     from: impl AsRef<str>,
     to: impl AsRef<str>,
@@ -214,13 +210,15 @@ pub fn rev_list_count(
     Ok(count.trim().parse::<usize>()?)
 }
 
+/// from..to 的提交数量
+/// from是源分支(如master)，to是feature分支
 pub fn merge_base_count(
     from: impl AsRef<str>,
     to: impl AsRef<str>,
     cwd: impl AsRef<Path>,
 ) -> color_eyre::Result<usize> {
     let point = merge_base(&from, &to, &cwd)?;
-    let count = rev_list_count(point, &from, &cwd)?;
+    let count = rev_list_count(point, &to, &cwd)?;
     Ok(count)
 }
 
@@ -256,8 +254,8 @@ pub fn interactive_rebase(
     Ok(())
 }
 
-pub fn fetch_branches<'a>(
-    branches: impl IntoIterator<Item = &'a BranchOption>,
+pub fn fetch_branches(
+    branches: impl IntoIterator<Item = impl AsRef<str>>,
     remote: Option<impl AsRef<str>>,
     cwd: impl AsRef<Path>,
 ) -> color_eyre::Result<()> {
@@ -266,7 +264,7 @@ pub fn fetch_branches<'a>(
         .unwrap_or("origin".to_string());
     let branches = branches
         .into_iter()
-        .map(|b| format!("{}:{}", b.branch, b.branch))
+        .map(|b| format!("{}:{}", b.as_ref(), b.as_ref()))
         .collect::<Vec<_>>();
     let status = build_git_command(
         vec!["fetch", &remote]
@@ -283,11 +281,67 @@ pub fn fetch_branches<'a>(
     Ok(())
 }
 
+pub fn log<BI, BT, OI>(
+    branches: BI,
+    options: OI,
+    max_lines: usize,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<Vec<String>>
+where
+    BI: IntoIterator<Item = BT>,
+    BT: AsRef<str>,
+    OI: IntoIterator<Item = LogOption>,
+{
+    let branches = branches.into_iter().collect::<Vec<_>>();
+    let options = options.into_iter().collect::<Vec<_>>();
+    let max_lines = max_lines.to_string();
+    let mut args = vec!["log"];
+    args.extend(branches.iter().map(|b| b.as_ref()));
+    args.extend(options.iter().map(|o| o.option_str()));
+    args.extend(["-n", &max_lines]);
+    let output = build_git_command(args, &cwd)
+        .stdout(Stdio::piped())
+        .spawn()?
+        .wait_with_output()?;
+    if !output.status.success() {
+        return Err(eyre!(
+            "Failed to log branches {:?} for {}",
+            branches.iter().map(|b| b.as_ref()).collect::<Vec<_>>(),
+            cwd.as_ref().display()
+        ));
+    }
+    let logs = output
+        .stdout
+        .lines()
+        .map_while(Result::ok)
+        .collect::<Vec<_>>();
+    Ok(logs)
+}
+
+#[derive(Copy, Clone, Debug)]
+#[allow(unused)]
+pub enum LogOption {
+    Graph,
+    Oneline,
+    Color,
+    Pretty,
+}
+
+impl LogOption {
+    pub fn option_str(&self) -> &'static str {
+        match self {
+            LogOption::Graph => "--graph",
+            LogOption::Oneline => "--oneline",
+            LogOption::Color => "--color",
+            LogOption::Pretty => "--pretty=format:%s %H",
+        }
+    }
+}
+
 #[cfg(test)]
 mod test {
-    use crate::commands::deploy_command::BranchOption;
     use crate::git_wrapper::{
-        fetch_branches, is_ancestor, merge_base, merge_base_count, rev_list_count,
+        LogOption, fetch_branches, is_ancestor, merge_base, merge_base_count, rev_list_count,
     };
 
     #[test]
@@ -340,15 +394,24 @@ mod test {
         color_eyre::install()?;
 
         fetch_branches(
-            vec![
-                // &BranchOption::new(0, "test"),
-                &BranchOption::new(1, "uat"),
-                &BranchOption::new(2, "master"),
-            ],
+            vec!["test", "uat", "master"],
             Option::<&str>::None,
             "/Users/bppleman/fusu/fusu",
         )?;
 
+        Ok(())
+    }
+
+    #[test]
+    pub fn test_log() -> color_eyre::Result<()> {
+        color_eyre::install()?;
+        let logs = crate::git_wrapper::log(
+            vec!["master-invite_code", "master"],
+            vec![LogOption::Graph, LogOption::Pretty, LogOption::Color],
+            20,
+            "/Users/bppleman/liaoyu/liaoyu",
+        )?;
+        println!("{}", logs.join("\n"));
         Ok(())
     }
 }

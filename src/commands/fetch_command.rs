@@ -1,10 +1,8 @@
-use crate::commands::Command;
-use crate::commands::deploy_command::BranchOption;
-use crate::config::{Config, ConfigProtocol};
-use crate::git_wrapper::{active_branch, fetch_branches, pull};
+use crate::commands::{Command, multi_select_branch};
+use crate::config::Config;
+use crate::git_wrapper::{active_branch, fetch_branches, list_branches_with_config, pull};
 use crate::print::print_section;
 use clap_derive::Args;
-use inquire::MultiSelect;
 use std::option::Option;
 
 #[derive(Debug, Clone, Args)]
@@ -12,38 +10,26 @@ pub struct FetchCommand {}
 
 impl Command for FetchCommand {
     fn run(self, config: &mut Config) -> color_eyre::Result<()> {
-        let current = active_branch(config.module_path(&config.modules[0]))?;
-        let branches = config
-            .need_fetch_branches
-            .iter()
-            .enumerate()
-            .map(BranchOption::from)
-            .collect::<Vec<_>>();
-        let current_branch = branches.iter().find(|b| b.branch == current);
-        let first_branch = branches.iter().find(|b| b.branch != current);
+        let current_branch = active_branch(config.module_path(&config.modules[0]))?;
+        let branches = list_branches_with_config(config)?;
+        let need_fetch_branches = multi_select_branch(
+            "选择需要 fetch 的分支",
+            config.need_fetch_branches.clone(),
+            branches,
+        )?;
 
-        let need_fetch_branches = MultiSelect::new("选择需要 fetch 的分支", branches.to_vec())
-            .with_default(&config.last_fetched)
-            .with_help_message("使用空格选择")
-            .with_vim_mode(true)
-            .with_page_size(10)
-            .with_starting_cursor(first_branch.map(BranchOption::index).unwrap_or_default())
-            .prompt()?;
-
-        let batch_branches = need_fetch_branches
-            .iter()
-            .filter(|b| Some(*b) != current_branch)
-            .collect::<Vec<_>>();
-        config.last_fetched = need_fetch_branches
-            .iter()
-            .map(|b| b.index)
-            .collect::<Vec<_>>();
+        config.need_fetch_branches = need_fetch_branches;
         config.save()?;
 
+        let batch_branches = config
+            .need_fetch_branches
+            .iter()
+            .filter(|b| b != &&current_branch)
+            .collect::<Vec<_>>();
         for module in &config.modules {
             print_section(module.as_path().to_str().unwrap(), 5, Some(40));
             let cwd = config.module_path(module);
-            if current_branch.is_some() {
+            if !current_branch.is_empty() {
                 pull(&cwd)?;
             }
             fetch_branches(batch_branches.to_vec(), Option::<&str>::None, &cwd)?;
@@ -55,7 +41,7 @@ impl Command for FetchCommand {
 #[cfg(test)]
 pub mod tests {
     use crate::commands::Command;
-    use crate::config::{Config, ConfigProtocol};
+    use crate::config::Config;
     use std::path::PathBuf;
 
     #[test]

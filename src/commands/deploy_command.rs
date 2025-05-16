@@ -1,13 +1,12 @@
-use crate::commands::{Command, CommonArgs};
-use crate::config::{Config, ConfigProtocol};
+use crate::commands::{Command, CommonArgs, select_branch};
+use crate::config::Config;
 use crate::git_wrapper::{
     checkout, is_ancestor, list_branches_with_config, merge, merge_base_count, merge_continue,
     merge_head, pull, push,
 };
 use crate::print::print_section;
 use clap_derive::Args;
-use inquire::{Confirm, Select};
-use std::fmt::{Display, Formatter};
+use inquire::Confirm;
 
 #[derive(Debug, Clone, Args)]
 pub struct DeployCommand {
@@ -18,17 +17,23 @@ pub struct DeployCommand {
 impl DeployCommand {
     pub fn deploy(&self, config: &mut Config) -> color_eyre::Result<()> {
         let branches = list_branches_with_config(config)?;
-        let selected_feature_branch =
-            select_branch("选择功能分支", config.last_selected_from, branches.clone())?;
-        let selected_target_branch =
-            select_branch("选择目标分支", config.last_selected_to, branches.clone())?;
-        config.last_selected_from = selected_feature_branch.index;
-        config.last_selected_to = selected_target_branch.index;
+        let selected_feature_branch = select_branch(
+            "选择功能分支",
+            config.last_feature.as_deref().unwrap_or_default(),
+            branches.clone(),
+        )?;
+        let selected_target_branch = select_branch(
+            "选择目标分支",
+            config.last_target.as_deref().unwrap_or_default(),
+            branches.clone(),
+        )?;
+        config.last_feature = Some(selected_feature_branch.clone());
+        config.last_target = Some(selected_target_branch.clone());
         config.save()?;
         println!("将 [{selected_feature_branch}] 发布至 [{selected_target_branch}]");
         let args = CommonArgs {
-            from: selected_feature_branch.branch,
-            to: selected_target_branch.branch,
+            from: selected_feature_branch,
+            to: selected_target_branch,
         };
         for module in &config.modules {
             print_section(module.as_path().to_str().unwrap(), 5, Some(40));
@@ -100,55 +105,5 @@ impl Command for DeployCommand {
             self.deploy(config)?;
         }
         Ok(())
-    }
-}
-
-pub fn select_branch(
-    prompt: &str,
-    last_selected: usize,
-    branches: Vec<BranchOption>,
-) -> color_eyre::Result<BranchOption> {
-    Ok(Select::new(prompt, branches)
-        .with_starting_cursor(last_selected)
-        .with_vim_mode(true)
-        .with_page_size(10)
-        .prompt()?)
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct BranchOption {
-    pub index: usize,
-    pub branch: String,
-}
-
-impl BranchOption {
-    #[allow(unused)]
-    pub fn new(index: usize, branch: impl AsRef<str>) -> Self {
-        Self {
-            index,
-            branch: branch.as_ref().to_string(),
-        }
-    }
-
-    pub fn index(&self) -> usize {
-        self.index
-    }
-}
-
-impl Display for BranchOption {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.branch)
-    }
-}
-
-impl<T> From<(usize, T)> for BranchOption
-where
-    T: AsRef<str>,
-{
-    fn from(value: (usize, T)) -> Self {
-        Self {
-            index: value.0,
-            branch: value.1.as_ref().to_string(),
-        }
     }
 }
