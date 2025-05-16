@@ -23,7 +23,6 @@ impl Command for SquashCommand {
             let cwd = config.module_path(module);
             print_section(module.as_path().to_str().unwrap(), 5, Some(40));
             checkout(&selected_feature, &cwd)?;
-            pull(&cwd)?;
             fetch_branches([&config.main_branch], Option::<&str>::None, &cwd)?;
             let count = merge_base_count(&selected_feature, &config.main_branch, &cwd)?;
             let target = if count <= 1 {
