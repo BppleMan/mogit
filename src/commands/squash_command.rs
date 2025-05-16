@@ -29,7 +29,7 @@ impl Command for SquashCommand {
                 let logs = log(
                     [&selected_feature],
                     [LogOption::Pretty, LogOption::Color, LogOption::Graph],
-                    15,
+                    20,
                     &cwd,
                 )?;
                 Select::new("选择想要 squash 的提交", logs)
