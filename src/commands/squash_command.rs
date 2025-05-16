@@ -2,7 +2,7 @@ use crate::commands::{Command, select_branch};
 use crate::config::Config;
 use crate::git_wrapper::{
     LogOption, checkout, fetch_branches, interactive_rebase, list_branches_with_config, log,
-    merge_base_count, new_branch, pull, reset,
+    merge_base_count, new_branch, reset,
 };
 use crate::print::print_section;
 use clap_derive::Args;
