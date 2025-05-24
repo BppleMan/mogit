@@ -30,9 +30,10 @@ impl Workspace {
             .iter_mut()
             .map(|m| m.manual(&command_string))
             .collect::<Vec<_>>();
-        for (i, m) in self.modules.iter().enumerate() {
+        for m in self.modules.iter() {
             if let Err(e) = results
-                .remove(i)
+                .pop()
+                .unwrap_or_else(|| Err(color_eyre::eyre::eyre!("No result for module {}", m.name)))
                 .wrap_err(format!("Cannot exec: {} ", command_string))
                 .wrap_err(format!("In path: {}", m.path.display()))
             {
@@ -76,9 +77,10 @@ impl Workspace {
             .map(|m| m.deploy(&common_args, args.prod))
             .collect::<Vec<_>>();
 
-        for (i, m) in self.modules.iter().enumerate() {
+        for m in self.modules.iter() {
             match results
-                .remove(i)
+                .pop()
+                .unwrap_or_else(|| Err(color_eyre::eyre::eyre!("No result for module {}", m.name)))
                 .wrap_err(format!(
                     "Cannot deploy from: {}, to: {}",
                     common_args.from, common_args.to
@@ -114,9 +116,10 @@ impl Workspace {
             .map(|m| m.fetch(self.config.need_fetch_branches.to_vec()))
             .collect::<Vec<_>>();
 
-        for (i, m) in self.modules.iter().enumerate() {
+        for m in self.modules.iter() {
             match results
-                .remove(i)
+                .pop()
+                .unwrap_or_else(|| Err(color_eyre::eyre::eyre!("No result for module {}", m.name)))
                 .wrap_err("Cannot fetch".to_string())
                 .wrap_err(format!("In path: {}", m.path.display()))
             {
@@ -145,9 +148,10 @@ impl Workspace {
             .map(|m| m.squash(&self.config.main_branch, &selected_feature))
             .collect::<Vec<_>>();
 
-        for (i, m) in self.modules.iter().enumerate() {
+        for m in self.modules.iter() {
             match results
-                .remove(i)
+                .pop()
+                .unwrap_or_else(|| Err(color_eyre::eyre::eyre!("No result for module {}", m.name)))
                 .wrap_err(format!(
                     "Cannot squash from: {}, to: {}",
                     self.config.main_branch, selected_feature
