@@ -10,7 +10,7 @@ pub struct GitLog {
 
 impl Display for GitLog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.sha, self.message)
+        write!(f, "{}", self.message)
     }
 }
 

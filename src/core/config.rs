@@ -2,9 +2,9 @@ mod config_v0;
 pub mod config_v1;
 pub mod config_v2;
 
-use crate::config::config_v0::ConfigV0;
-use crate::config::config_v1::ConfigV1;
-use crate::config::config_v2::ConfigV2;
+use crate::core::config::config_v0::ConfigV0;
+use crate::core::config::config_v1::ConfigV1;
+use crate::core::config::config_v2::ConfigV2;
 use color_eyre::eyre::eyre;
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, DerefMut};

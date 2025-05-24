@@ -1,13 +1,42 @@
-[package]
-name = "mgit"
+[workspace]
+resolver = "3"
+members = [
+    "mock-repo",
+    "git-wrapper",
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+authors = ["BppleMan"]
 
-[dependencies]
-clap = { version = "4.5.37", features = ["derive"] }
+[workspace.dependencies]
+git-wrapper = { path = "git-wrapper" }
+mock-repo = { path = "mock-repo" }
+
+clap = { version = "4.5.38", features = ["derive"] }
 clap_derive = "4.5.32"
 serde = { version = "1.0.219", features = ["derive"] }
-toml = "0.8.20"
-color-eyre = "0.6.3"
-derive_builder = "0.20.2"
+toml = "0.8.22"
+color-eyre = "0.6.4"
 inquire = "0.7.5"
+tempfile = "3.20.0"
+#derive_builder = "0.20.2"
+
+[package]
+name = "mgit"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+git-wrapper.workspace = true
+mock-repo.workspace = true
+
+clap.workspace = true
+clap_derive.workspace = true
+serde.workspace = true
+toml.workspace = true
+color-eyre.workspace = true
+inquire.workspace = true
+tempfile.workspace = true

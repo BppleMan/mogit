@@ -1,5 +1,5 @@
-use crate::config::config_v0::ConfigV0;
-use crate::git_wrapper::list_branches;
+use crate::core::config::config_v0::ConfigV0;
+use git_wrapper::list_branches;
 use inquire::{Confirm, MultiSelect, Text};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

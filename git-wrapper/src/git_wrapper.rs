@@ -1,49 +1,100 @@
-use crate::config::Config;
+pub mod git_log;
+
+use crate::git_wrapper::git_log::GitLog;
 use color_eyre::eyre::eyre;
-use std::fmt::{Display, Formatter};
+use std::fs;
 use std::io::BufRead;
 use std::path::Path;
 use std::process::Stdio;
 
-#[derive(Debug, Clone)]
-pub enum GitCommand {
-    Checkout,
-    Push,
-    Pull,
-    Merge,
-}
-
-impl Display for GitCommand {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            GitCommand::Checkout => write!(f, "checkout"),
-            GitCommand::Push => write!(f, "push"),
-            GitCommand::Pull => write!(f, "pull"),
-            GitCommand::Merge => write!(f, "merge"),
-        }
-    }
-}
-
-fn build_git_command<I, T>(commands: I, cwd: impl AsRef<Path>) -> std::process::Command
-where
-    T: Display,
-    I: IntoIterator<Item = T>,
-{
+fn build_git_command(command: impl AsRef<str>, cwd: impl AsRef<Path>) -> std::process::Command {
     let mut child = std::process::Command::new("git");
+    child.arg(command.as_ref()).current_dir(cwd);
     child
-        .args(
-            commands
-                .into_iter()
-                .map(|c| c.to_string())
-                .collect::<Vec<_>>(),
-        )
-        .current_dir(cwd);
-    child
+}
+
+pub fn manual(command_string: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let args = command_string.as_ref().split(' ').collect::<Vec<_>>();
+    if args.is_empty() {
+        return Err(eyre!("Command string is empty"));
+    }
+    let status = build_git_command(args[0], cwd)
+        .args(args[1..].iter())
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!(
+            "Failed to run command: [git {}]",
+            command_string.as_ref()
+        ));
+    }
+    Ok(())
+}
+
+pub fn init(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command("init", &cwd).spawn()?.wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to init git for {}", cwd.as_ref().display()));
+    }
+    Ok(())
+}
+
+pub fn init_bare(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command("init", &cwd)
+        .arg("--bare")
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to init git for {}", cwd.as_ref().display()));
+    }
+    Ok(())
+}
+
+pub fn add_remote(
+    name: impl AsRef<str>,
+    url: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let status = build_git_command("remote", &cwd)
+        .args(["add", name.as_ref(), url.as_ref()])
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to add remote for {}", cwd.as_ref().display()));
+    }
+    Ok(())
+}
+
+pub fn add(path: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command("add", &cwd)
+        .arg(path.as_ref())
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!("Add failed"));
+    }
+    Ok(())
+}
+
+pub fn commit(message: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command("commit", &cwd)
+        .args(["-m", message.as_ref()])
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!(
+            "Failed to commit {} for {}",
+            message.as_ref(),
+            cwd.as_ref().display()
+        ));
+    }
+    Ok(())
 }
 
 pub fn active_branch(cwd: impl AsRef<Path>) -> color_eyre::Result<String> {
-    let output =
-        build_git_command(vec!["symbolic-ref", "--quiet", "--short", "HEAD"], &cwd).output()?;
+    let output = build_git_command("symbolic-ref", &cwd)
+        .args(["--quiet", "--short", "HEAD"])
+        .output()?;
     if !output.status.success() {
         return Err(eyre!(
             "Failed to get active branch for {}",
@@ -55,7 +106,8 @@ pub fn active_branch(cwd: impl AsRef<Path>) -> color_eyre::Result<String> {
 }
 
 pub fn new_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command(vec!["switch", "-c", branch.as_ref()], cwd)
+    let status = build_git_command("switch", cwd)
+        .args(["-c", branch.as_ref()])
         .spawn()?
         .wait()?;
     if !status.success() {
@@ -65,7 +117,7 @@ pub fn new_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre:
 }
 
 pub fn checkout(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command(vec![GitCommand::Checkout], cwd)
+    let status = build_git_command("checkout", cwd)
         .arg(branch.as_ref())
         .spawn()?
         .wait()?;
@@ -76,39 +128,43 @@ pub fn checkout(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::R
 }
 
 pub fn push(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command(vec![GitCommand::Push], cwd.as_ref())
-        .spawn()?
-        .wait()?;
+    let status = build_git_command("push", cwd.as_ref()).spawn()?.wait()?;
     if !status.success() {
         return Err(eyre!("Failed to push for {}", cwd.as_ref().display()));
     }
     Ok(())
 }
 
-pub fn pull(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command(vec![GitCommand::Pull], cwd.as_ref())
+pub fn push_force(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command("push", cwd.as_ref())
+        .arg("--force")
         .spawn()?
         .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to force push for {}", cwd.as_ref().display()));
+    }
+    Ok(())
+}
+
+pub fn pull(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command("pull", cwd.as_ref()).spawn()?.wait()?;
     if !status.success() {
         return Err(eyre!("Failed to pull for {}", cwd.as_ref().display()));
     }
     Ok(())
 }
 
-pub fn merge_head(cwd: impl AsRef<Path>) -> color_eyre::Result<Option<String>> {
-    let output =
-        build_git_command(vec!["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd).output()?;
-    if !output.status.success() {
-        Ok(None)
-    } else {
-        let head = String::from_utf8_lossy(&output.stdout);
-        Ok(Some(head.trim().to_string()))
-    }
+pub fn merge_conflict(cwd: impl AsRef<Path>) -> color_eyre::Result<bool> {
+    let output = build_git_command("rev-parse", cwd)
+        .args(["-q", "--verify", "MERGE_HEAD"])
+        .output()?;
+    Ok(output.status.success())
 }
 
 pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command(vec![GitCommand::Merge], cwd)
+    let status = build_git_command("merge", cwd)
         .arg(branch.as_ref())
+        .arg("--no-ff")
         .spawn()?
         .wait()?;
     if !status.success() {
@@ -118,13 +174,45 @@ pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Resu
 }
 
 pub fn merge_continue(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command(vec!["merge", "--continue"], &cwd)
+    merge("--continue", cwd)
+}
+
+pub fn rebase(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command("rebase", cwd)
+        .arg(branch.as_ref())
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to rebase branch {}", branch.as_ref()));
+    }
+    Ok(())
+}
+
+pub fn check_rebase_conflict(cwd: impl AsRef<Path>) -> color_eyre::Result<bool> {
+    let rebase_merge_exists = fs::exists(cwd.as_ref().join(".git").join("rebase-merge"))?;
+    let rebase_apply_exists = fs::exists(cwd.as_ref().join(".git").join("rebase-apply"))?;
+    Ok(rebase_merge_exists || rebase_apply_exists)
+}
+
+pub fn rebase_continue(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    rebase("--continue", cwd.as_ref())
+}
+
+pub fn interactive_rebase(
+    from: impl AsRef<str>,
+    to: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let point = merge_base(&from, &to, &cwd)?;
+    let status = build_git_command("rebase", cwd)
+        .args(["-i", &point, from.as_ref()])
         .spawn()?
         .wait()?;
     if !status.success() {
         return Err(eyre!(
-            "Failed to continue merge for {}",
-            cwd.as_ref().display()
+            "Failed to interactive-rebase branch {} into {}",
+            from.as_ref(),
+            to.as_ref()
         ));
     }
     Ok(())
@@ -135,7 +223,8 @@ pub fn reset(
     mode: impl AsRef<str>,
     cwd: impl AsRef<Path>,
 ) -> color_eyre::Result<()> {
-    let status = build_git_command(vec!["reset", mode.as_ref(), to.as_ref()], &cwd)
+    let status = build_git_command("reset", &cwd)
+        .args([mode.as_ref(), to.as_ref()])
         .spawn()?
         .wait()?;
     if !status.success() {
@@ -145,11 +234,9 @@ pub fn reset(
 }
 
 pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
-    let output = build_git_command(
-        vec!["for-each-ref", r#"--format=%(refname:short)"#, "refs/heads"],
-        &cwd,
-    )
-    .output()?;
+    let output = build_git_command("for-each-ref", &cwd)
+        .args([r#"--format=%(refname:short)"#, "refs/heads"])
+        .output()?;
     if !output.status.success() {
         return Err(eyre!(
             "Failed to list branches for {}",
@@ -160,18 +247,14 @@ pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
     Ok(branches.lines().map(|s| s.to_string()).collect())
 }
 
-pub fn list_branches_with_config(config: &Config) -> color_eyre::Result<Vec<String>> {
-    let branches = list_branches(config.module_path(&config.modules[0]))?;
-    Ok(branches)
-}
-
 pub fn merge_base(
     from: impl AsRef<str>,
     to: impl AsRef<str>,
     cwd: impl AsRef<Path>,
 ) -> color_eyre::Result<String> {
-    let output =
-        build_git_command(vec!["merge-base", from.as_ref(), to.as_ref()], &cwd).output()?;
+    let output = build_git_command("merge-base", &cwd)
+        .args([from.as_ref(), to.as_ref()])
+        .output()?;
     if !output.status.success() {
         return Err(eyre!(
             "Failed to find merge-base {} {} for {}",
@@ -191,15 +274,10 @@ pub fn rev_list_count(
     to: impl AsRef<str>,
     cwd: impl AsRef<Path>,
 ) -> color_eyre::Result<usize> {
-    let output = build_git_command(
-        vec![
-            "rev-list",
-            "--count",
-            &format!("{}..{}", from.as_ref(), to.as_ref()),
-        ],
-        &cwd,
-    )
-    .output()?;
+    let output = build_git_command("rev-list", &cwd)
+        .arg("--count")
+        .arg(format!("{}..{}", from.as_ref(), to.as_ref()))
+        .output()?;
     if !output.status.success() {
         return Err(eyre!(
             "Failed to list branches for {}",
@@ -218,7 +296,7 @@ pub fn merge_base_count(
     cwd: impl AsRef<Path>,
 ) -> color_eyre::Result<usize> {
     let point = merge_base(&from, &to, &cwd)?;
-    let count = rev_list_count(point, &to, &cwd)?;
+    let count = rev_list_count(point, &from, &cwd)?;
     Ok(count)
 }
 
@@ -227,31 +305,10 @@ pub fn is_ancestor(
     to: impl AsRef<str>,
     cwd: impl AsRef<Path>,
 ) -> color_eyre::Result<bool> {
-    let output = build_git_command(
-        vec!["merge-base", "--is-ancestor", from.as_ref(), to.as_ref()],
-        &cwd,
-    )
-    .output()?;
+    let output = build_git_command("merge-base", &cwd)
+        .args(["--is-ancestor", from.as_ref(), to.as_ref()])
+        .output()?;
     Ok(output.status.success())
-}
-
-pub fn interactive_rebase(
-    from: impl AsRef<str>,
-    to: impl AsRef<str>,
-    cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
-    let point = merge_base(&from, &to, &cwd)?;
-    let status = build_git_command(vec!["rebase", "-i", &point, from.as_ref()], cwd)
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!(
-            "Failed to rebase branch {} into {}",
-            from.as_ref(),
-            to.as_ref()
-        ));
-    }
-    Ok(())
 }
 
 pub fn fetch_branches(
@@ -266,15 +323,11 @@ pub fn fetch_branches(
         .into_iter()
         .map(|b| format!("{}:{}", b.as_ref(), b.as_ref()))
         .collect::<Vec<_>>();
-    let status = build_git_command(
-        vec!["fetch", &remote]
-            .into_iter()
-            .chain(branches.iter().map(String::as_str))
-            .collect::<Vec<_>>(),
-        &cwd,
-    )
-    .spawn()?
-    .wait()?;
+    let status = build_git_command("fetch", &cwd)
+        .arg(remote)
+        .args(&branches)
+        .spawn()?
+        .wait()?;
     if !status.success() {
         return Err(eyre!("Failed to fetch branch {:?}", branches));
     }
@@ -286,7 +339,7 @@ pub fn log<BI, BT, OI>(
     options: OI,
     max_lines: usize,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<Vec<String>>
+) -> color_eyre::Result<Vec<GitLog>>
 where
     BI: IntoIterator<Item = BT>,
     BT: AsRef<str>,
@@ -295,11 +348,10 @@ where
     let branches = branches.into_iter().collect::<Vec<_>>();
     let options = options.into_iter().collect::<Vec<_>>();
     let max_lines = max_lines.to_string();
-    let mut args = vec!["log"];
-    args.extend(branches.iter().map(|b| b.as_ref()));
-    args.extend(options.iter().map(|o| o.option_str()));
-    args.extend(["-n", &max_lines]);
-    let output = build_git_command(args, &cwd)
+    let output = build_git_command("log", &cwd)
+        .args(branches.iter().map(|b| b.as_ref()))
+        .args(options.iter().map(|o| o.option_str()))
+        .args(["-n", &max_lines, "--date-order"])
         .stdout(Stdio::piped())
         .spawn()?
         .wait_with_output()?;
@@ -314,6 +366,11 @@ where
         .stdout
         .lines()
         .map_while(Result::ok)
+        .map(|line| {
+            let (_, r) = line.trim().rsplit_once(' ').unwrap_or_default();
+            let sha = r.to_string();
+            GitLog { message: line, sha }
+        })
         .collect::<Vec<_>>();
     Ok(logs)
 }
@@ -340,7 +397,7 @@ impl LogOption {
 
 #[cfg(test)]
 mod test {
-    use crate::git_wrapper::{
+    use super::{
         LogOption, fetch_branches, is_ancestor, merge_base, merge_base_count, rev_list_count,
     };
 

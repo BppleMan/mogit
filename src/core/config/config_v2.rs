@@ -1,7 +1,7 @@
-use crate::config::Config;
-use crate::config::config_v1::ConfigV1;
-use crate::git_wrapper::list_branches;
+use crate::core::config::Config;
+use crate::core::config::config_v1::ConfigV1;
 use color_eyre::eyre::eyre;
+use git_wrapper::list_branches;
 use inquire::{MultiSelect, Select};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
