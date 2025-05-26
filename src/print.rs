@@ -28,7 +28,7 @@ pub fn print_section(title: impl AsRef<str>, padding: usize, min_width: Option<u
     println!(
         "{}\n{}\n{}",
         top_border.blue(),
-        title_line.green(),
+        title_line.blue(),
         bottom_border.blue()
     );
 }

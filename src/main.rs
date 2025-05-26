@@ -12,7 +12,7 @@ fn main() -> color_eyre::Result<()> {
     let cli = Cli::parse();
     let cwd = cli.cwd.map_or_else(std::env::current_dir, Ok)?;
     println!("{}", cwd.display());
-    if cli.init {
+    if cli.command.is_some() && cli.command.as_ref().unwrap().is_init() {
         let config = Config::init(&cwd)?;
         println!("Config file created at: {}", config.file_path().display());
         println!("{:#?}", config);
@@ -27,6 +27,7 @@ fn main() -> color_eyre::Result<()> {
         Some(SubCmd::Deploy(args)) => Command::Deploy(args),
         Some(SubCmd::Squash(args)) => Command::Squash(args),
         Some(SubCmd::Fetch(args)) => Command::Fetch(args),
+        Some(SubCmd::Init) => unreachable!(),
     };
     workspace.run(command)?;
 

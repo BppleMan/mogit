@@ -61,7 +61,8 @@ impl ConfigV2 {
             .into_iter()
             .map(|m| PathBuf::from(m.trim().to_string()))
             .collect::<Vec<_>>();
-        let branches = list_branches(&cwd)?;
+        let first_module = cwd.join(&selected_modules[0]);
+        let branches = list_branches(first_module)?;
         let main_branch = Select::new("选择主分支", branches.clone())
             .with_vim_mode(true)
             .with_page_size(10)

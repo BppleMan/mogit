@@ -13,15 +13,20 @@ pub struct Cli {
     #[arg(long, short)]
     pub cwd: Option<PathBuf>,
     pub args: Vec<String>,
-    #[arg(long)]
-    pub init: bool,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum SubCmd {
+    Init,
     Deploy(DeployArgument),
     Squash(SquashArgument),
     Fetch(FetchArgument),
+}
+
+impl SubCmd {
+    pub fn is_init(&self) -> bool {
+        matches!(self, SubCmd::Init)
+    }
 }
 
 #[derive(Debug, Clone, Args)]
