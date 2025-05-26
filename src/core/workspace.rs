@@ -72,35 +72,35 @@ impl Workspace {
         };
         println!("将 [{}] 发布至 [{}]", common_args.from, common_args.to);
 
-        let mut results = self
+        let results = self
             .modules
             .iter_mut()
             .map(|m| m.deploy(&common_args, args.prod))
             .collect::<Vec<_>>();
 
-        for m in self.modules.iter() {
-            match results
-                .pop()
-                .unwrap_or_else(|| Err(color_eyre::eyre::eyre!("No result for module {}", m.name)))
-                .wrap_err(format!(
-                    "Cannot deploy from: {}, to: {}",
-                    common_args.from, common_args.to
-                ))
-                .wrap_err(format!("In path: {}", m.path.display()))
-            {
-                Err(e) => eprintln!("{}", e),
-                Ok(status) => match status {
-                    CommandStatus::Success => println!("{}", format!("{} 已部署", &m.name).green()),
-                    CommandStatus::Interrupted(reason) => {
-                        println!("{}", reason.red());
-                        m.merge_continue()?;
-                    }
-                    CommandStatus::Skipped(reasons) => {
-                        Self::print_skipped_reasons(&m.name, reasons)
-                    }
-                },
-            }
-        }
+        results
+            .into_iter()
+            .enumerate()
+            .map(|(i, result)| (&self.modules[i], result))
+            .map(|(m, result)| {
+                match result {
+                    Err(e) => eprintln!("{}", e),
+                    Ok(status) => match status {
+                        CommandStatus::Success => {
+                            println!("{}", format!("{} 已部署", &m.name).green())
+                        }
+                        CommandStatus::Interrupted(reason) => {
+                            println!("{}", reason.red());
+                            m.merge_continue()?;
+                        }
+                        CommandStatus::Skipped(reasons) => {
+                            Self::print_skipped_reasons(&m.name, reasons)
+                        }
+                    },
+                };
+                Ok(())
+            })
+            .collect::<color_eyre::Result<Vec<_>>>()?;
         Ok(())
     }
 
@@ -113,29 +113,30 @@ impl Workspace {
         )?;
         self.config.save()?;
 
-        let mut results = self
+        let results = self
             .modules
             .iter_mut()
             .map(|m| m.fetch(self.config.need_fetch_branches.to_vec()))
             .collect::<Vec<_>>();
 
-        for m in self.modules.iter() {
-            match results
-                .pop()
-                .unwrap_or_else(|| Err(color_eyre::eyre::eyre!("No result for module {}", m.name)))
-                .wrap_err("Cannot fetch".to_string())
-                .wrap_err(format!("In path: {}", m.path.display()))
-            {
-                Err(e) => eprintln!("{}", e),
-                Ok(status) => match status {
-                    CommandStatus::Success => {}
-                    CommandStatus::Interrupted(reason) => println!("{}", reason),
-                    CommandStatus::Skipped(reasons) => {
-                        Self::print_skipped_reasons(&m.name, reasons)
-                    }
-                },
-            }
-        }
+        results
+            .into_iter()
+            .enumerate()
+            .map(|(i, result)| (&self.modules[i], result))
+            .map(|(m, result)| {
+                match result {
+                    Err(e) => eprintln!("{}", e),
+                    Ok(status) => match status {
+                        CommandStatus::Success => {}
+                        CommandStatus::Interrupted(reason) => println!("{}", reason),
+                        CommandStatus::Skipped(reasons) => {
+                            Self::print_skipped_reasons(&m.name, reasons)
+                        }
+                    },
+                };
+                Ok(())
+            })
+            .collect::<color_eyre::Result<Vec<_>>>()?;
         Ok(())
     }
 
@@ -147,35 +148,33 @@ impl Workspace {
             branches.clone(),
         )?;
 
-        let mut results = self
+        let results = self
             .modules
             .iter_mut()
             .map(|m| m.squash(&self.config.main_branch, &selected_feature))
             .collect::<Vec<_>>();
 
-        for m in self.modules.iter() {
-            match results
-                .pop()
-                .unwrap_or_else(|| Err(color_eyre::eyre::eyre!("No result for module {}", m.name)))
-                .wrap_err(format!(
-                    "Cannot squash from: {}, to: {}",
-                    self.config.main_branch, selected_feature
-                ))
-                .wrap_err(format!("In path: {}", m.path.display()))
-            {
-                Err(e) => eprintln!("{}", e),
-                Ok(status) => match status {
-                    CommandStatus::Success => {}
-                    CommandStatus::Interrupted(reason) => {
-                        println!("{}", reason);
-                        m.rebase_continue()?;
-                    }
-                    CommandStatus::Skipped(reasons) => {
-                        Self::print_skipped_reasons(&m.name, reasons)
-                    }
-                },
-            }
-        }
+        results
+            .into_iter()
+            .enumerate()
+            .map(|(i, result)| (&self.modules[i], result))
+            .map(|(m, result)| {
+                match result {
+                    Err(e) => eprintln!("{}", e),
+                    Ok(status) => match status {
+                        CommandStatus::Success => {}
+                        CommandStatus::Interrupted(reason) => {
+                            println!("{}", reason);
+                            m.rebase_continue()?;
+                        }
+                        CommandStatus::Skipped(reasons) => {
+                            Self::print_skipped_reasons(&m.name, reasons)
+                        }
+                    },
+                };
+                Ok(())
+            })
+            .collect::<color_eyre::Result<Vec<_>>>()?;
         Ok(())
     }
 

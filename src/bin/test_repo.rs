@@ -101,11 +101,11 @@ fn main() -> color_eyre::Result<()> {
         .git(|git| {
             git.add_all()?
                 .commit("Add src/feature.rs")?
-                .manual("push -u origin feature")?
-                .checkout("main")?
-                .merge("feature")?
-                .push()?
-                .checkout("feature")
+                .manual("push -u origin feature")
+            // .checkout("main")?
+            // .merge("feature")?
+            // .push()?
+            // .checkout("feature")
         })?;
     // .file(
     //     "src/feature2.rs",
