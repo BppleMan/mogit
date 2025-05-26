@@ -174,7 +174,14 @@ pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Resu
 }
 
 pub fn merge_continue(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    merge("--continue", cwd)
+    let status = build_git_command("merge", cwd)
+        .arg("--continue")
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to merge-continue"));
+    }
+    Ok(())
 }
 
 pub fn rebase(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
