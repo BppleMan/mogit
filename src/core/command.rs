@@ -16,7 +16,7 @@ pub enum Command {
 pub enum CommandStatus {
     Success,
     Interrupted(InterruptedReason),
-    Skipped(String),
+    Skipped(Vec<String>),
 }
 
 #[derive(Debug)]

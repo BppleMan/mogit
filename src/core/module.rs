@@ -44,14 +44,14 @@ impl Module {
         print_section(&self.name, 5, Some(40));
         checkout(&args.from, &self.path)?;
         fetch_branches([&args.to], Option::<&str>::None, &self.path)?;
-        let mut skip_reason = String::new();
+        let mut skip_reason = vec![];
         let count = merge_base_count(&args.from, &args.to, &self.path)?;
         if count == 0 && !prod {
-            skip_reason.push_str("没有新的提交需要合并");
+            skip_reason.push("没有新的提交需要合并".to_string());
         }
         let is_ancestor = is_ancestor(&args.from, &args.to, &self.path)?;
         if is_ancestor {
-            skip_reason.push_str(&format!("{} 已经是 {} 的祖先", args.from, args.to));
+            skip_reason.push(format!("{} 已经是 {} 的祖先\n", args.from, args.to));
         }
         if !is_ancestor || !prod && count > 0 {
             checkout(&args.to, &self.path)?;
@@ -66,7 +66,6 @@ impl Module {
             checkout(&args.from, &self.path)?;
             Ok(CommandStatus::Success)
         } else {
-            checkout(&args.from, &self.path)?;
             Ok(CommandStatus::Skipped(skip_reason))
         }
     }

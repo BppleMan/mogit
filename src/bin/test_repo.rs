@@ -74,9 +74,7 @@ fn main() -> color_eyre::Result<()> {
         .git(|git| {
             git.add_all()?
                 .commit("Initial commit")?
-                .new_branch("feature")?
-                .manual("push -u origin feature")?
-                .checkout("main")
+                .manual("push -u origin main")
         })?
         .dir_recursive("src", |src| {
             src.file(
@@ -92,7 +90,7 @@ fn main() -> color_eyre::Result<()> {
             git.add_all()?
                 .commit("Add src directory, with main.rs & lib.rs")?
                 .manual("push -u origin main")?
-                .checkout("main")
+                .new_branch("feature")
         })?
         .dir_recursive("src", |src| {
             src.file(
@@ -106,13 +104,14 @@ fn main() -> color_eyre::Result<()> {
                 .manual("push -u origin feature")?
                 .checkout("main")?
                 .merge("feature")?
+                .push()?
                 .checkout("feature")
-        })?
-        .file(
-            "src/feature2.rs",
-            Some("fn feature2() { println!(\"Feature2!\"); }"),
-        )
-        .git(|git| git.add_all()?.commit("Add src/feature2.rs"))?;
+        })?;
+    // .file(
+    //     "src/feature2.rs",
+    //     Some("fn feature2() { println!(\"Feature2!\"); }"),
+    // )
+    // .git(|git| git.add_all()?.commit("Add src/feature2.rs"))?;
 
     let mut workspace = Workspace::try_from(Config::V2(config))?;
     workspace.run(Command::Deploy(DeployArgument::default()))?;

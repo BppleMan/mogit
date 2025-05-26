@@ -1,3 +1,5 @@
+use color_eyre::owo_colors::OwoColorize;
+
 pub fn print_section(title: impl AsRef<str>, padding: usize, min_width: Option<usize>) {
     // 计算内容部分宽度：标题长度 + 左右边距总和
     let mut content_width = title.as_ref().len() + 2 * padding;
@@ -23,5 +25,10 @@ pub fn print_section(title: impl AsRef<str>, padding: usize, min_width: Option<u
     );
 
     // 输出结果
-    println!("{}\n{}\n{}", top_border, title_line, bottom_border);
+    println!(
+        "{}\n{}\n{}",
+        top_border.blue(),
+        title_line.green(),
+        bottom_border.blue()
+    );
 }

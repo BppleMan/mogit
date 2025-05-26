@@ -6,6 +6,7 @@ use crate::core::config::Config;
 use crate::core::list_branches_with_config;
 use crate::core::module::Module;
 use color_eyre::eyre::WrapErr;
+use color_eyre::owo_colors::OwoColorize;
 
 #[derive(Debug, Eq, PartialEq, Clone)]
 pub struct Workspace {
@@ -89,12 +90,14 @@ impl Workspace {
             {
                 Err(e) => eprintln!("{}", e),
                 Ok(status) => match status {
-                    CommandStatus::Success => {}
+                    CommandStatus::Success => println!("{}", format!("{} 已部署", &m.name).green()),
                     CommandStatus::Interrupted(reason) => {
-                        println!("{}", reason);
+                        println!("{}", reason.red());
                         m.merge_continue()?;
                     }
-                    CommandStatus::Skipped(reason) => println!("{}", reason),
+                    CommandStatus::Skipped(reasons) => {
+                        Self::print_skipped_reasons(&m.name, reasons)
+                    }
                 },
             }
         }
@@ -127,7 +130,9 @@ impl Workspace {
                 Ok(status) => match status {
                     CommandStatus::Success => {}
                     CommandStatus::Interrupted(reason) => println!("{}", reason),
-                    CommandStatus::Skipped(reason) => println!("{}", reason),
+                    CommandStatus::Skipped(reasons) => {
+                        Self::print_skipped_reasons(&m.name, reasons)
+                    }
                 },
             }
         }
@@ -165,11 +170,26 @@ impl Workspace {
                         println!("{}", reason);
                         m.rebase_continue()?;
                     }
-                    CommandStatus::Skipped(reason) => println!("{}", reason),
+                    CommandStatus::Skipped(reasons) => {
+                        Self::print_skipped_reasons(&m.name, reasons)
+                    }
                 },
             }
         }
         Ok(())
+    }
+
+    pub fn print_skipped_reasons(name: &str, reasons: impl IntoIterator<Item = String>) {
+        println!("{}", format!("{} 已跳过: ", name).yellow());
+        println!(
+            "{}",
+            reasons
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| format!("{}. {}", i + 1, r))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
     }
 }
 
