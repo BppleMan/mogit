@@ -5,7 +5,7 @@ use crate::core::command::{Command, CommandStatus};
 use crate::core::config::Config;
 use crate::core::list_branches_with_config;
 use crate::core::module::Module;
-use crate::print::print_separator;
+use crate::print::{print_section, print_separator};
 use color_eyre::eyre::WrapErr;
 use color_eyre::owo_colors::OwoColorize;
 use inquire::Confirm;
@@ -106,6 +106,7 @@ impl Workspace {
             .collect::<color_eyre::Result<Vec<_>>>()?;
         if let Ok(true) = self.wait_confirm_for_push() {
             for (i, module) in self.modules.iter().enumerate() {
+                print_section(format!("Pushing {}", module.name).as_str(), 5, Some(20));
                 module.push_branch(&common_args.to)?;
                 if i == 0 {
                     std::thread::sleep(Duration::from_secs(10));
