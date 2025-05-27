@@ -8,6 +8,8 @@ use crate::core::module::Module;
 use crate::print::print_separator;
 use color_eyre::eyre::WrapErr;
 use color_eyre::owo_colors::OwoColorize;
+use inquire::Confirm;
+use std::time::Duration;
 
 #[derive(Debug, Eq, PartialEq, Clone)]
 pub struct Workspace {
@@ -102,6 +104,14 @@ impl Workspace {
                 Ok(())
             })
             .collect::<color_eyre::Result<Vec<_>>>()?;
+        if let Ok(true) = self.wait_confirm_for_push() {
+            for (i, module) in self.modules.iter().enumerate() {
+                module.push_branch(&common_args.to)?;
+                if i == 0 {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -190,6 +200,14 @@ impl Workspace {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
+    }
+
+    pub fn wait_confirm_for_push(&self) -> color_eyre::Result<bool> {
+        Confirm::new("是否继续推送？")
+            .with_default(true)
+            .with_help_message("确保分支可用性")
+            .prompt()
+            .wrap_err("用户取消了操作")
     }
 }
 

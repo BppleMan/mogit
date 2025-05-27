@@ -135,6 +135,28 @@ pub fn push(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
     Ok(())
 }
 
+pub fn push_branch(
+    remote: Option<impl AsRef<str>>,
+    branch: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let remote = remote
+        .map(|r| r.as_ref().to_string())
+        .unwrap_or("origin".to_string());
+    let status = build_git_command("push", cwd.as_ref())
+        .args([&remote, branch.as_ref()])
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!(
+            "Failed to push branch {} to remote {}",
+            branch.as_ref(),
+            remote
+        ));
+    }
+    Ok(())
+}
+
 pub fn push_force(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
     let status = build_git_command("push", cwd.as_ref())
         .arg("--force")

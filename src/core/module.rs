@@ -4,7 +4,7 @@ use crate::print::print_section;
 use git_wrapper::{
     LogOption, active_branch, check_rebase_conflict, checkout, fetch_branches, interactive_rebase,
     is_ancestor, list_branches, log, merge, merge_base_count, merge_conflict, merge_continue,
-    new_branch, pull, push, rebase_continue, reset,
+    new_branch, pull, push_branch, rebase_continue, reset,
 };
 use inquire::{Confirm, Select};
 use std::path::{Path, PathBuf};
@@ -62,7 +62,6 @@ impl Module {
                     Err(e)
                 };
             }
-            push(&self.path)?;
             checkout(&args.from, &self.path)?;
             Ok(CommandStatus::Success)
         } else {
@@ -133,6 +132,11 @@ impl Module {
                 Err(e)
             };
         }
+        Ok(CommandStatus::Success)
+    }
+
+    pub fn push_branch(&self, branch: impl AsRef<str>) -> color_eyre::Result<CommandStatus> {
+        push_branch(Option::<&str>::None, branch.as_ref(), &self.path)?;
         Ok(CommandStatus::Success)
     }
 
