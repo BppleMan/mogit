@@ -5,6 +5,7 @@ use crate::core::command::{Command, CommandStatus};
 use crate::core::config::Config;
 use crate::core::list_branches_with_config;
 use crate::core::module::Module;
+use crate::print::print_separator;
 use color_eyre::eyre::WrapErr;
 use color_eyre::owo_colors::OwoColorize;
 
@@ -77,7 +78,7 @@ impl Workspace {
             .iter_mut()
             .map(|m| m.deploy(&common_args, args.prod))
             .collect::<Vec<_>>();
-
+        print_separator();
         results
             .into_iter()
             .enumerate()
@@ -90,7 +91,7 @@ impl Workspace {
                             println!("{}", format!("{} 已部署", &m.name).green())
                         }
                         CommandStatus::Interrupted(reason) => {
-                            println!("{}", reason.red());
+                            println!("{}", format!("{} 中断: {}", &m.name, reason).red());
                             m.merge_continue()?;
                         }
                         CommandStatus::Skipped(reasons) => {

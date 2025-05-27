@@ -32,3 +32,7 @@ pub fn print_section(title: impl AsRef<str>, padding: usize, min_width: Option<u
         bottom_border.blue()
     );
 }
+
+pub fn print_separator() {
+    println!("{}", "─".repeat(80).blue());
+}
