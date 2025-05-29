@@ -107,7 +107,12 @@ impl Workspace {
         if let Ok(true) = self.wait_confirm_for_push() {
             for (i, module) in self.modules.iter().enumerate() {
                 print_section(format!("Pushing {}", module.name).as_str(), 5, Some(20));
-                module.push_branch(&common_args.to)?;
+                if let Err(e) = module.push_branch(&common_args.to) {
+                    eprintln!("{}: {}", module.name, e);
+                }
+                if let Err(e) = module.checkout(&common_args.from) {
+                    eprintln!("{}: {}", module.name, e);
+                }
                 if i == 0 {
                     std::thread::sleep(Duration::from_secs(10));
                 }

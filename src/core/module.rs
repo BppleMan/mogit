@@ -62,7 +62,6 @@ impl Module {
                     Err(e)
                 };
             }
-            checkout(&args.from, &self.path)?;
             Ok(CommandStatus::Success)
         } else {
             Ok(CommandStatus::Skipped(skip_reason))
@@ -132,6 +131,11 @@ impl Module {
                 Err(e)
             };
         }
+        Ok(CommandStatus::Success)
+    }
+
+    pub fn checkout(&self, branch: impl AsRef<str>) -> color_eyre::Result<CommandStatus> {
+        checkout(branch.as_ref(), &self.path)?;
         Ok(CommandStatus::Success)
     }
 
