@@ -1,14 +1,14 @@
 use crate::cli::{CommonArgs, multi_select_branch, select_branch};
-use crate::commands::deploy_command::DeployArgument;
-use crate::commands::manual_command::ManualArgument;
-use crate::core::command::{Command, CommandStatus};
+use crate::core::command::{
+    Command, CommandStatus, DeployArg, FetchArg, ManualArg, RenameArg, SquashArg,
+};
 use crate::core::config::Config;
-use crate::core::list_branches_with_config;
 use crate::core::module::Module;
-use crate::print::{print_section, print_separator};
+use crate::util::{common_prefix, print_section, print_separator};
 use color_eyre::eyre::WrapErr;
 use color_eyre::owo_colors::OwoColorize;
-use inquire::Confirm;
+use inquire::{Confirm, Text};
+use std::collections::HashSet;
 use std::time::Duration;
 
 #[derive(Debug, Eq, PartialEq, Clone)]
@@ -20,14 +20,16 @@ pub struct Workspace {
 impl Workspace {
     pub fn run(&mut self, command: Command) -> color_eyre::Result<()> {
         match command {
+            Command::Init => unreachable!(),
             Command::Manual(args) => self.manual(args),
             Command::Deploy(args) => self.deploy(args),
-            Command::Fetch(_args) => self.fetch(),
-            Command::Squash(_args) => self.squash(),
+            Command::Fetch(args) => self.fetch(args),
+            Command::Squash(args) => self.squash(args),
+            Command::Rename(args) => self.rename(args),
         }
     }
 
-    pub fn manual(&mut self, command: ManualArgument) -> color_eyre::Result<()> {
+    pub fn manual(&mut self, command: ManualArg) -> color_eyre::Result<()> {
         let command_string = command.args.join(" ");
         let mut results = self
             .modules
@@ -47,14 +49,14 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn deploy(&mut self, args: DeployArgument) -> color_eyre::Result<()> {
+    pub fn deploy(&mut self, args: DeployArg) -> color_eyre::Result<()> {
         let common_args = if args.prod {
             CommonArgs {
                 from: self.config.main_branch.clone(),
                 to: self.config.prod_branch.clone(),
             }
         } else {
-            let branches = list_branches_with_config(&self.config)?;
+            let branches = self.list_branches();
             let selected_feature_branch = select_branch(
                 "选择功能分支",
                 self.config.last_feature.as_deref().unwrap_or_default(),
@@ -121,8 +123,8 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn fetch(&mut self) -> color_eyre::Result<()> {
-        let branches = list_branches_with_config(&self.config)?;
+    pub fn fetch(&mut self, _args: FetchArg) -> color_eyre::Result<()> {
+        let branches = self.list_branches();
         self.config.need_fetch_branches = multi_select_branch(
             "选择需要 fetch 的分支",
             std::mem::take(&mut self.config.need_fetch_branches),
@@ -157,8 +159,8 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn squash(&mut self) -> color_eyre::Result<()> {
-        let branches = list_branches_with_config(&self.config)?;
+    pub fn squash(&mut self, _args: SquashArg) -> color_eyre::Result<()> {
+        let branches = self.list_branches();
         let selected_feature = select_branch(
             "选择功能分支",
             self.config.last_feature.as_deref().unwrap_or_default(),
@@ -193,6 +195,64 @@ impl Workspace {
             })
             .collect::<color_eyre::Result<Vec<_>>>()?;
         Ok(())
+    }
+
+    pub fn rename(&mut self, _args: RenameArg) -> color_eyre::Result<()> {
+        let branches = self.list_branches();
+
+        let selected_branch = multi_select_branch("选择需要 rename 的分支", vec![], branches)?;
+        let common_prefix = common_prefix(
+            &selected_branch
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        println!("{}", common_prefix);
+        let prefix = Text::new("输入需要批量重命名的前缀")
+            .with_default(common_prefix)
+            .prompt()?;
+        let replacement = Text::new("输入需要批量替换的前缀")
+            .with_default(common_prefix)
+            .prompt()?;
+        let confirm = Confirm::new(&format!(
+            "是否确认批量重命名? [{}] -> [{}]",
+            prefix.yellow(),
+            replacement.green()
+        ))
+        .with_default(true)
+        .with_help_message("请确保分支可用性")
+        .prompt()?;
+        if !confirm {
+            return Ok(());
+        }
+        for module in &self.modules {
+            module
+                .rename_branch(&selected_branch, &prefix, &replacement)
+                .wrap_err_with(|| format!("在模块 {} 中重命名分支失败", module.name))?;
+        }
+
+        Ok(())
+    }
+
+    pub fn list_branches(&self) -> Vec<String> {
+        self.modules
+            .iter()
+            .flat_map(|m| {
+                m.list_branches()
+                    .map(|b| b.into_iter().collect::<HashSet<_>>())
+            })
+            .collect::<Vec<_>>()
+            .split_first()
+            .map(|(first, rest)| {
+                rest.iter()
+                    .fold(first.iter().collect::<HashSet<_>>(), |acc, set| {
+                        acc.intersection(&set.iter().collect()).copied().collect()
+                    })
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn print_skipped_reasons(name: &str, reasons: impl IntoIterator<Item = String>) {

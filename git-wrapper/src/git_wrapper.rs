@@ -116,6 +116,79 @@ pub fn new_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre:
     Ok(())
 }
 
+pub fn rename_branch(
+    branch: impl AsRef<str>,
+    new_name: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let status = build_git_command("branch", cwd)
+        .args(["-m", branch.as_ref(), new_name.as_ref()])
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!(
+            "Failed to rename branch {} to {}",
+            branch.as_ref(),
+            new_name.as_ref()
+        ));
+    }
+    Ok(())
+}
+
+pub fn get_upstream_branch(
+    branch: impl AsRef<str>,
+    remote: Option<impl AsRef<str>>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<Option<String>> {
+    let remote = remote
+        .map(|r| r.as_ref().to_string())
+        .unwrap_or("origin".to_string());
+    let output = build_git_command("rev-parse", &cwd)
+        .args([
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            &format!("{}@{{upstream}}", branch.as_ref()),
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let upstream = String::from_utf8_lossy(&output.stdout);
+    if upstream.is_empty() {
+        Ok(None)
+    } else {
+        let remote_prefix = format!("{}/", remote);
+        Ok(Some(
+            upstream
+                .trim()
+                .trim_start_matches(&remote_prefix)
+                .to_string(),
+        ))
+    }
+}
+
+pub fn delete_remote_branch(
+    remote: Option<impl AsRef<str>>,
+    branch: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let remote = remote
+        .map(|r| r.as_ref().to_string())
+        .unwrap_or("origin".to_string());
+    let status = build_git_command("push", cwd.as_ref())
+        .args([&remote, "--delete", branch.as_ref()])
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!(
+            "Failed to delete remote branch {} on remote {}",
+            branch.as_ref(),
+            remote
+        ));
+    }
+    Ok(())
+}
+
 pub fn checkout(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
     let status = build_git_command("checkout", cwd)
         .arg(branch.as_ref())

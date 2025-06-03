@@ -1,5 +1,4 @@
-use mgit::commands::deploy_command::DeployArgument;
-use mgit::core::command::Command;
+use mgit::core::command::{Command, DeployArg};
 use mgit::core::config::Config;
 use mgit::core::config::config_v2::ConfigV2;
 use mgit::core::workspace::Workspace;
@@ -114,7 +113,7 @@ fn main() -> color_eyre::Result<()> {
     // .git(|git| git.add_all()?.commit("Add src/feature2.rs"))?;
 
     let mut workspace = Workspace::try_from(Config::V2(config))?;
-    workspace.run(Command::Deploy(DeployArgument::default()))?;
+    workspace.run(Command::Deploy(DeployArg::default()))?;
 
     Ok(())
 }

@@ -1,16 +1,47 @@
-use crate::commands::deploy_command::DeployArgument;
-use crate::commands::fetch_command::FetchArgument;
-use crate::commands::manual_command::ManualArgument;
-use crate::commands::squash_command::SquashArgument;
+use clap_derive::{Args, Subcommand};
 use std::fmt::{Display, Formatter};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum Command {
-    Manual(ManualArgument),
-    Deploy(DeployArgument),
-    Fetch(FetchArgument),
-    Squash(SquashArgument),
+    Init,
+    Manual(ManualArg),
+    Deploy(DeployArg),
+    Fetch(FetchArg),
+    Squash(SquashArg),
+    Rename(RenameArg),
 }
+
+impl Command {
+    pub fn is_init(&self) -> bool {
+        matches!(self, Command::Init)
+    }
+}
+
+#[derive(Default, Debug, Clone, Args)]
+pub struct DeployArg {
+    #[arg(long, default_value = "false")]
+    pub prod: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct FetchArg {}
+
+#[derive(Debug, Clone, Args)]
+pub struct ManualArg {
+    pub args: Vec<String>,
+}
+
+impl ManualArg {
+    pub fn new(args: Vec<String>) -> Self {
+        Self { args }
+    }
+}
+
+#[derive(Default, Debug, Clone, Args)]
+pub struct RenameArg {}
+
+#[derive(Debug, Clone, Args)]
+pub struct SquashArg {}
 
 #[derive(Debug)]
 pub enum CommandStatus {

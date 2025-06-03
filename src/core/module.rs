@@ -1,10 +1,12 @@
 use crate::cli::CommonArgs;
 use crate::core::command::{CommandStatus, InterruptedReason};
-use crate::print::print_section;
+use crate::util::print_section;
+use color_eyre::owo_colors::OwoColorize;
 use git_wrapper::{
-    LogOption, active_branch, check_rebase_conflict, checkout, fetch_branches, interactive_rebase,
-    is_ancestor, list_branches, log, merge, merge_base_count, merge_conflict, merge_continue,
-    new_branch, pull, push_branch, rebase_continue, reset,
+    LogOption, active_branch, check_rebase_conflict, checkout, delete_remote_branch,
+    fetch_branches, get_upstream_branch, interactive_rebase, is_ancestor, list_branches, log,
+    merge, merge_base_count, merge_conflict, merge_continue, new_branch, pull, push_branch,
+    rebase_continue, rename_branch, reset,
 };
 use inquire::{Confirm, Select};
 use std::path::{Path, PathBuf};
@@ -132,6 +134,78 @@ impl Module {
             };
         }
         Ok(CommandStatus::Success)
+    }
+
+    pub fn rename_branch<I, T>(
+        &self,
+        branches: I,
+        prefix: impl AsRef<str>,
+        replacement: impl AsRef<str>,
+    ) -> color_eyre::Result<CommandStatus>
+    where
+        T: AsRef<str>,
+        I: IntoIterator<Item = T>,
+    {
+        print_section(&self.name, 5, Some(40));
+        let mut batch = false;
+        for branch in branches {
+            if !batch {
+                batch = Confirm::new("是否批量重命名分支？")
+                    .with_default(batch)
+                    .prompt()?;
+            }
+            if let Some(upstream) = get_upstream_branch(&branch, Option::<&str>::None, &self.path)?
+            {
+                let confirm = batch
+                    || Confirm::new(&format!("是否删除远程分支 {} ?", upstream.blue()))
+                        .with_default(true)
+                        .prompt()?;
+                if confirm {
+                    if let Err(e) =
+                        delete_remote_branch(Option::<&str>::None, &upstream, &self.path)
+                    {
+                        eprintln!("删除远程分支 {} 失败: {}", upstream, e);
+                    }
+                }
+            }
+            let new_branch = branch
+                .as_ref()
+                .replace(prefix.as_ref(), replacement.as_ref());
+            let confirm = batch
+                || Confirm::new(&format!(
+                    "是否将分支 [{}] 重命名为 [{}] ?",
+                    branch.as_ref().blue(),
+                    new_branch.blue()
+                ))
+                .with_default(true)
+                .prompt()?;
+            if confirm {
+                if let Err(e) = rename_branch(&branch, &new_branch, &self.path) {
+                    eprintln!(
+                        "{}",
+                        format!("重命名分支 {} 失败: {}", branch.as_ref(), e).red()
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        format!(
+                            "分支 [{}] 重命名为 [{}] 成功",
+                            branch.as_ref().blue(),
+                            new_branch.blue()
+                        )
+                        .green()
+                    );
+                }
+            } else {
+                println!("跳过重命名分支 [{}]", branch.as_ref().blue());
+            }
+        }
+
+        Ok(CommandStatus::Success)
+    }
+
+    pub fn list_branches(&self) -> color_eyre::Result<Vec<String>> {
+        list_branches(&self.path)
     }
 
     pub fn checkout(&self, branch: impl AsRef<str>) -> color_eyre::Result<CommandStatus> {

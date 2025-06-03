@@ -1,32 +1,15 @@
-use crate::commands::deploy_command::DeployArgument;
-use crate::commands::fetch_command::FetchArgument;
-use crate::commands::squash_command::SquashArgument;
-use clap_derive::{Args, Parser, Subcommand};
+use crate::core::command::Command;
+use clap_derive::{Args, Parser};
 use inquire::{MultiSelect, Select};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
 pub struct Cli {
     #[clap(subcommand)]
-    pub command: Option<SubCmd>,
+    pub command: Command,
 
     #[arg(long, short)]
     pub cwd: Option<PathBuf>,
-    pub args: Vec<String>,
-}
-
-#[derive(Debug, Clone, Subcommand)]
-pub enum SubCmd {
-    Init,
-    Deploy(DeployArgument),
-    Squash(SquashArgument),
-    Fetch(FetchArgument),
-}
-
-impl SubCmd {
-    pub fn is_init(&self) -> bool {
-        matches!(self, SubCmd::Init)
-    }
 }
 
 #[derive(Debug, Clone, Args)]
