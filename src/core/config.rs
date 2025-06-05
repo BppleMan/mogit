@@ -1,10 +1,12 @@
 mod config_v0;
 pub mod config_v1;
 pub mod config_v2;
+pub mod config_v3;
 
 use crate::core::config::config_v0::ConfigV0;
 use crate::core::config::config_v1::ConfigV1;
 use crate::core::config::config_v2::ConfigV2;
+use crate::core::config::config_v3::ConfigV3;
 use color_eyre::eyre::eyre;
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, DerefMut};
@@ -16,7 +18,10 @@ pub enum Config {
     V0(ConfigV0),
     V1(ConfigV1),
     V2(ConfigV2),
+    V3(ConfigV3),
 }
+
+pub type LastConfig = ConfigV3;
 
 impl Config {
     pub fn file_name() -> &'static str {
@@ -27,8 +32,8 @@ impl Config {
         ConfigV2::init(cwd)
     }
 
-    pub fn last(config_v2: ConfigV2) -> Config {
-        Config::V2(config_v2)
+    fn last(config: LastConfig) -> Config {
+        Config::V3(config)
     }
 
     pub fn project_dir(&self) -> &PathBuf {
@@ -36,6 +41,7 @@ impl Config {
             Config::V0(_) => unreachable!("ConfigV0 会尽可能迁移到最新版本"),
             Config::V1(_) => unreachable!("ConfigV1 会尽可能迁移到最新版本"),
             Config::V2(config) => &config.project_dir,
+            Config::V3(config) => &config.project_dir,
         }
     }
 
@@ -62,13 +68,14 @@ impl Config {
         let config: Config = toml::from_str(&config_toml)
             .map_err(|e| eyre!("Failed to parse config file: {}", e))?;
 
-        let config: ConfigV2 = {
+        let config: LastConfig = {
             let mut current: Config = config;
             loop {
                 current = match current {
                     Config::V0(config) => Config::V1(config.try_into()?),
                     Config::V1(config) => Config::V2(config.try_into()?),
-                    Config::V2(config) => break config,
+                    Config::V2(config) => Config::V3(config.try_into()?),
+                    Config::V3(config) => break config,
                 };
                 current.save()?;
             }
@@ -78,13 +85,14 @@ impl Config {
 }
 
 impl Deref for Config {
-    type Target = ConfigV2;
+    type Target = LastConfig;
 
     fn deref(&self) -> &Self::Target {
         match self {
             Config::V0(_) => unreachable!("ConfigV0 会尽可能迁移到最新版本"),
             Config::V1(_) => unreachable!("ConfigV1 会尽可能迁移到最新版本"),
-            Config::V2(config) => config,
+            Config::V2(_) => unreachable!("ConfigV2 会尽可能迁移到最新版本"),
+            Config::V3(config) => config,
         }
     }
 }
@@ -94,27 +102,30 @@ impl DerefMut for Config {
         match self {
             Config::V0(_) => unreachable!("ConfigV0 会尽可能迁移到最新版本"),
             Config::V1(_) => unreachable!("ConfigV1 会尽可能迁移到最新版本"),
-            Config::V2(config) => config,
+            Config::V2(_) => unreachable!("ConfigV2 会尽可能迁移到最新版本"),
+            Config::V3(config) => config,
         }
     }
 }
 
-impl AsRef<ConfigV2> for Config {
-    fn as_ref(&self) -> &ConfigV2 {
+impl AsRef<LastConfig> for Config {
+    fn as_ref(&self) -> &LastConfig {
         match self {
             Config::V0(_) => unreachable!("ConfigV0 会尽可能迁移到最新版本"),
             Config::V1(_) => unreachable!("ConfigV1 会尽可能迁移到最新版本"),
-            Config::V2(config) => config,
+            Config::V2(_) => unreachable!("ConfigV2 会尽可能迁移到最新版本"),
+            Config::V3(config) => config,
         }
     }
 }
 
-impl AsMut<ConfigV2> for Config {
-    fn as_mut(&mut self) -> &mut ConfigV2 {
+impl AsMut<LastConfig> for Config {
+    fn as_mut(&mut self) -> &mut LastConfig {
         match self {
             Config::V0(_) => unreachable!("ConfigV0 会尽可能迁移到最新版本"),
             Config::V1(_) => unreachable!("ConfigV1 会尽可能迁移到最新版本"),
-            Config::V2(config) => config,
+            Config::V2(_) => unreachable!("ConfigV2 会尽可能迁移到最新版本"),
+            Config::V3(config) => config,
         }
     }
 }

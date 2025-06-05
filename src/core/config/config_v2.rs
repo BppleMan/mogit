@@ -75,7 +75,7 @@ impl ConfigV2 {
             .with_vim_mode(true)
             .with_page_size(10)
             .prompt()?;
-        let config = Config::last(Self {
+        let config = Config::V2(Self {
             project_dir: cwd.clone(),
             modules: selected_modules,
             main_branch,

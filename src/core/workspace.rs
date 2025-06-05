@@ -7,6 +7,7 @@ use crate::core::module::Module;
 use crate::util::{common_prefix, print_section, print_separator};
 use color_eyre::eyre::WrapErr;
 use color_eyre::owo_colors::OwoColorize;
+use git_wrapper::normalize_branches;
 use inquire::{Confirm, Text};
 use std::collections::HashSet;
 use std::time::Duration;
@@ -125,9 +126,9 @@ impl Workspace {
 
     pub fn fetch(&mut self, _args: FetchArg) -> color_eyre::Result<()> {
         let branches = self.list_branches();
-        self.config.need_fetch_branches = multi_select_branch(
+        self.config.protected_branches = multi_select_branch(
             "选择需要 fetch 的分支",
-            std::mem::take(&mut self.config.need_fetch_branches),
+            std::mem::take(&mut self.config.protected_branches),
             branches,
         )?;
         self.config.save()?;
@@ -135,7 +136,7 @@ impl Workspace {
         let results = self
             .modules
             .iter_mut()
-            .map(|m| m.fetch(self.config.need_fetch_branches.to_vec()))
+            .map(|m| m.fetch(self.config.protected_branches.to_vec()))
             .collect::<Vec<_>>();
 
         results
@@ -159,7 +160,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn squash(&mut self, _args: SquashArg) -> color_eyre::Result<()> {
+    pub fn squash(&mut self, args: SquashArg) -> color_eyre::Result<()> {
         let branches = self.list_branches();
         let selected_feature = select_branch(
             "选择功能分支",
@@ -170,7 +171,7 @@ impl Workspace {
         let results = self
             .modules
             .iter_mut()
-            .map(|m| m.squash(&self.config.main_branch, &selected_feature))
+            .map(|m| m.squash(&self.config.main_branch, &selected_feature, args.max_lines))
             .collect::<Vec<_>>();
 
         results
@@ -235,24 +236,21 @@ impl Workspace {
     }
 
     pub fn list_branches(&self) -> Vec<String> {
-        self.modules
+        let high_priority_branches = self
+            .config
+            .protected_branches
+            .iter()
+            .cloned()
+            .collect::<HashSet<_>>();
+        let branches_set = self
+            .modules
             .iter()
             .flat_map(|m| {
                 m.list_branches()
                     .map(|b| b.into_iter().collect::<HashSet<_>>())
             })
-            .collect::<Vec<_>>()
-            .split_first()
-            .map(|(first, rest)| {
-                rest.iter()
-                    .fold(first.iter().collect::<HashSet<_>>(), |acc, set| {
-                        acc.intersection(&set.iter().collect()).copied().collect()
-                    })
-                    .into_iter()
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+            .collect::<Vec<_>>();
+        normalize_branches(branches_set, high_priority_branches)
     }
 
     pub fn print_skipped_reasons(name: &str, reasons: impl IntoIterator<Item = String>) {

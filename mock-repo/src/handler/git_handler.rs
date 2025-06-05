@@ -55,7 +55,7 @@ pub trait GitHandler {
     where
         Self: Sized,
     {
-        git_wrapper::new_branch(branch, self.project_dir())?;
+        git_wrapper::new_branch(branch, Option::<&str>::None, self.project_dir())?;
         Ok(self)
     }
 

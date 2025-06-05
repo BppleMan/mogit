@@ -41,7 +41,13 @@ impl ManualArg {
 pub struct RenameArg {}
 
 #[derive(Debug, Clone, Args)]
-pub struct SquashArg {}
+pub struct SquashArg {
+    #[arg(short, long, default_value = "20")]
+    pub max_lines: Option<usize>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct FeatureArg {}
 
 #[derive(Debug)]
 pub enum CommandStatus {

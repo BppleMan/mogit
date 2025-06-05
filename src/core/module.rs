@@ -3,10 +3,10 @@ use crate::core::command::{CommandStatus, InterruptedReason};
 use crate::util::print_section;
 use color_eyre::owo_colors::OwoColorize;
 use git_wrapper::{
-    LogOption, active_branch, check_rebase_conflict, checkout, delete_remote_branch,
+    LogOption, active_branch, check_rebase_conflict, checkout, delete_branch, delete_remote_branch,
     fetch_branches, get_upstream_branch, interactive_rebase, is_ancestor, list_branches, log,
-    merge, merge_base_count, merge_conflict, merge_continue, new_branch, pull, push_branch,
-    rebase_continue, rename_branch, reset,
+    merge, merge_base, merge_base_count, merge_conflict, merge_continue, new_branch, pull,
+    push_branch, rebase_continue, rename_branch, rev_list_count,
 };
 use inquire::{Confirm, Select};
 use std::path::{Path, PathBuf};
@@ -96,35 +96,28 @@ impl Module {
         &mut self,
         main: impl AsRef<str>,
         feature: impl AsRef<str>,
+        max_lines: Option<usize>,
     ) -> color_eyre::Result<CommandStatus> {
         print_section(&self.name, 5, Some(40));
-        let count = merge_base_count(&feature, &main, &self.path)?;
-        let target = if count <= 1 {
+        self.checkout(&feature)?;
+        let mut target = merge_base(&feature, &main, &self.path)?;
+        let count = rev_list_count(&target, &feature, &self.path)?;
+        if count <= 1 {
             let logs = log(
                 [&feature],
                 [LogOption::Pretty, LogOption::Color, LogOption::Graph],
-                20,
+                max_lines.unwrap_or(20),
                 &self.path,
             )?;
             let log = Select::new("选择想要 squash 的提交", logs)
                 .with_vim_mode(true)
                 .with_page_size(10)
                 .prompt()?;
-            log.sha
-        } else {
-            main.as_ref().to_owned()
-        };
-        match checkout("temp", &self.path) {
-            Ok(_) => {
-                println!("检出临时分支 temp");
-                reset(&feature, "--hard", &self.path)?;
-            }
-            Err(_) => {
-                println!("没有临时分支，创建一个");
-                new_branch("temp", &self.path)?;
-            }
+            target = log.sha
         }
-        if let Err(e) = interactive_rebase("temp", target, &self.path) {
+        delete_branch("temp", &self.path)?;
+        new_branch("temp", Some(&feature), &self.path)?;
+        if let Err(e) = interactive_rebase(target, "temp", &self.path) {
             return if check_rebase_conflict(&self.path)? {
                 Ok(CommandStatus::Interrupted(
                     InterruptedReason::RebaseConflict,

@@ -2,6 +2,7 @@ pub mod git_log;
 
 use crate::git_wrapper::git_log::GitLog;
 use color_eyre::eyre::eyre;
+use std::collections::HashSet;
 use std::fs;
 use std::io::BufRead;
 use std::path::Path;
@@ -105,13 +106,22 @@ pub fn active_branch(cwd: impl AsRef<Path>) -> color_eyre::Result<String> {
     Ok(branch.trim().to_string())
 }
 
-pub fn new_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+pub fn new_branch(
+    branch: impl AsRef<str>,
+    target: Option<impl AsRef<str>>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<()> {
+    let target = target.as_ref().map(|s| s.as_ref()).unwrap_or("HEAD");
     let status = build_git_command("switch", cwd)
-        .args(["-c", branch.as_ref()])
+        .args(["-c", branch.as_ref(), target])
         .spawn()?
         .wait()?;
     if !status.success() {
-        return Err(eyre!("Failed to create new branch {}", branch.as_ref()));
+        return Err(eyre!(
+            "Failed to create new branch {} into {}",
+            branch.as_ref(),
+            target
+        ));
     }
     Ok(())
 }
@@ -165,6 +175,17 @@ pub fn get_upstream_branch(
                 .to_string(),
         ))
     }
+}
+
+pub fn delete_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
+    let status = build_git_command("branch", cwd)
+        .args(["-D", branch.as_ref()])
+        .spawn()?
+        .wait()?;
+    if !status.success() {
+        return Err(eyre!("Failed to delete branch {}", branch.as_ref()));
+    }
+    Ok(())
 }
 
 pub fn delete_remote_branch(
@@ -301,20 +322,19 @@ pub fn rebase_continue(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
 }
 
 pub fn interactive_rebase(
-    from: impl AsRef<str>,
-    to: impl AsRef<str>,
+    oldest: impl AsRef<str>,
+    newest: impl AsRef<str>,
     cwd: impl AsRef<Path>,
 ) -> color_eyre::Result<()> {
-    let point = merge_base(&from, &to, &cwd)?;
     let status = build_git_command("rebase", cwd)
-        .args(["-i", &point, from.as_ref()])
+        .args(["-i", oldest.as_ref(), newest.as_ref()])
         .spawn()?
         .wait()?;
     if !status.success() {
         return Err(eyre!(
             "Failed to interactive-rebase branch {} into {}",
-            from.as_ref(),
-            to.as_ref()
+            newest.as_ref(),
+            oldest.as_ref()
         ));
     }
     Ok(())
@@ -347,6 +367,40 @@ pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
     }
     let branches = String::from_utf8_lossy(&output.stdout);
     Ok(branches.lines().map(|s| s.to_string()).collect())
+}
+
+pub fn normalize_branches(
+    branches_set: Vec<HashSet<String>>,
+    high_priority_branches: HashSet<String>,
+) -> Vec<String> {
+    branches_set
+        .split_first()
+        .map(|(first, rest)| {
+            rest.iter()
+                .fold(first.iter().collect::<HashSet<_>>(), |acc, set| {
+                    acc.intersection(&set.iter().collect()).copied().collect()
+                })
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .map(|mut set| {
+            set.sort_by(|a, b| {
+                let a_weight = if high_priority_branches.contains(a) {
+                    0
+                } else {
+                    1
+                };
+                let b_weight = if high_priority_branches.contains(b) {
+                    0
+                } else {
+                    1
+                };
+                a_weight.cmp(&b_weight).then(a.cmp(b))
+            });
+            set
+        })
+        .unwrap_or_default()
 }
 
 pub fn merge_base(
