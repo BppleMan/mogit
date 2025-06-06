@@ -167,6 +167,8 @@ impl Workspace {
             self.config.last_feature.as_deref().unwrap_or_default(),
             branches.clone(),
         )?;
+        self.config.last_feature = Some(selected_feature.clone());
+        self.config.save()?;
 
         let results = self
             .modules
