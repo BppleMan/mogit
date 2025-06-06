@@ -121,14 +121,14 @@ impl Module {
         } else {
             Some(target)
         };
+        if let Err(e) = delete_branch("temp", &self.path) {
+            eprintln!("删除临时分支失败: {}", e);
+        }
         let Some(point) = point else {
             return Ok(CommandStatus::Skipped(vec![
                 "没有需要 squash 的提交".to_string(),
             ]));
         };
-        if let Err(e) = delete_branch("temp", &self.path) {
-            eprintln!("删除临时分支失败: {}", e);
-        }
         new_branch("temp", Some(&feature), &self.path)?;
         if let Err(e) = interactive_rebase(point, "temp", &self.path) {
             return if check_rebase_conflict(&self.path)? {
