@@ -174,27 +174,42 @@ impl Workspace {
             .map(|m| m.squash(&self.config.main_branch, &selected_feature, args.max_lines))
             .collect::<Vec<_>>();
 
-        results
+        let patches = self.config.project_dir.join("patches");
+        if !patches.exists() {
+            std::fs::create_dir_all(&patches)
+                .wrap_err_with(|| format!("无法创建目录: {}", patches.display()))?;
+        }
+        let need_patch = results
             .into_iter()
             .enumerate()
-            .map(|(i, result)| (&self.modules[i], result))
-            .map(|(m, result)| {
-                match result {
-                    Err(e) => eprintln!("{}", e),
-                    Ok(status) => match status {
-                        CommandStatus::Success => {}
-                        CommandStatus::Interrupted(reason) => {
-                            println!("{}", reason);
-                            m.rebase_continue()?;
+            .flat_map(|(i, result)| match result {
+                Err(e) => {
+                    eprintln!("{}", e);
+                    None
+                }
+                Ok(status) => match status {
+                    CommandStatus::Success => Some(i),
+                    CommandStatus::Interrupted(reason) => {
+                        println!("{}", reason);
+                        if let Err(e) = self.modules[i].rebase_continue() {
+                            eprintln!("{}: {}", self.modules[i].name, e);
+                            None
+                        } else {
+                            Some(i)
                         }
-                        CommandStatus::Skipped(reasons) => {
-                            Self::print_skipped_reasons(&m.name, reasons)
-                        }
-                    },
-                };
-                Ok(())
+                    }
+                    CommandStatus::Skipped(reasons) => {
+                        Self::print_skipped_reasons(&self.modules[i].name, reasons);
+                        None
+                    }
+                },
             })
-            .collect::<color_eyre::Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
+        for i in need_patch {
+            if let Err(e) = self.modules[i].format_patch(&selected_feature, &patches) {
+                eprintln!("{}: {}", self.modules[i].name, e);
+            }
+        }
         Ok(())
     }
 

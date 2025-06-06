@@ -531,6 +531,37 @@ where
     Ok(logs)
 }
 
+pub fn format_patch(
+    branch: impl AsRef<str>,
+    source: impl AsRef<str>,
+    target_dir: impl AsRef<Path>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<String> {
+    let target_path = target_dir
+        .as_ref()
+        .join(format!("{}.patch", source.as_ref()));
+    if let Some(parent) = target_path.parent() {
+        if !parent.exists() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let output = build_git_command("format-patch", &cwd)
+        .args(["-1", branch.as_ref()])
+        .arg(format!("--output={}", target_path.display()))
+        .arg(branch.as_ref())
+        .stdout(Stdio::piped())
+        .spawn()?
+        .wait_with_output()?;
+    if !output.status.success() {
+        return Err(eyre!(
+            "Failed to format patch for branch {} in {}",
+            branch.as_ref(),
+            target_path.display()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
 #[derive(Copy, Clone, Debug)]
 #[allow(unused)]
 pub enum LogOption {

@@ -4,11 +4,11 @@ use crate::util::print_section;
 use color_eyre::owo_colors::OwoColorize;
 use git_wrapper::{
     LogOption, active_branch, check_rebase_conflict, checkout, delete_branch, delete_remote_branch,
-    fetch_branches, get_upstream_branch, interactive_rebase, is_ancestor, list_branches, log,
-    merge, merge_base, merge_base_count, merge_conflict, merge_continue, new_branch, pull,
-    push_branch, rebase_continue, rename_branch, rev_list_count,
+    fetch_branches, format_patch, get_upstream_branch, interactive_rebase, is_ancestor,
+    list_branches, log, merge, merge_base, merge_base_count, merge_conflict, merge_continue,
+    new_branch, pull, push_branch, rebase_continue, rename_branch, rev_list_count,
 };
-use inquire::{Confirm, Select};
+use inquire::{Confirm, MultiSelect};
 use std::path::{Path, PathBuf};
 
 #[derive(Default, Debug, Eq, PartialEq, Clone)]
@@ -100,24 +100,37 @@ impl Module {
     ) -> color_eyre::Result<CommandStatus> {
         print_section(&self.name, 5, Some(40));
         self.checkout(&feature)?;
-        let mut target = merge_base(&feature, &main, &self.path)?;
+        let target = merge_base(&feature, &main, &self.path)?;
         let count = rev_list_count(&target, &feature, &self.path)?;
-        if count <= 1 {
+        let point = if count <= 1 {
             let logs = log(
                 [&feature],
                 [LogOption::Pretty, LogOption::Color, LogOption::Graph],
                 max_lines.unwrap_or(20),
                 &self.path,
             )?;
-            let log = Select::new("选择想要 squash 的提交", logs)
+            let mut log = MultiSelect::new("选择想要 squash 的提交", logs)
                 .with_vim_mode(true)
-                .with_page_size(10)
+                .with_page_size(15)
                 .prompt()?;
-            target = log.sha
+            if log.is_empty() {
+                None
+            } else {
+                Some(log.remove(0).sha)
+            }
+        } else {
+            Some(target)
+        };
+        let Some(point) = point else {
+            return Ok(CommandStatus::Skipped(vec![
+                "没有需要 squash 的提交".to_string(),
+            ]));
+        };
+        if let Err(e) = delete_branch("temp", &self.path) {
+            eprintln!("删除临时分支失败: {}", e);
         }
-        delete_branch("temp", &self.path)?;
         new_branch("temp", Some(&feature), &self.path)?;
-        if let Err(e) = interactive_rebase(target, "temp", &self.path) {
+        if let Err(e) = interactive_rebase(point, "temp", &self.path) {
             return if check_rebase_conflict(&self.path)? {
                 Ok(CommandStatus::Interrupted(
                     InterruptedReason::RebaseConflict,
@@ -127,6 +140,20 @@ impl Module {
             };
         }
         Ok(CommandStatus::Success)
+    }
+
+    pub fn format_patch(
+        &mut self,
+        source: impl AsRef<str>,
+        target_dir: impl AsRef<Path>,
+    ) -> color_eyre::Result<()> {
+        self.checkout(&source)?;
+        let target_dir = target_dir.as_ref().join(&self.name);
+        if !target_dir.exists() {
+            std::fs::create_dir_all(&target_dir)?;
+        }
+        format_patch("temp", source, target_dir, &self.path)?;
+        Ok(())
     }
 
     pub fn rename_branch<I, T>(
