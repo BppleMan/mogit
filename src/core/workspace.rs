@@ -117,7 +117,7 @@ impl Workspace {
                     eprintln!("{}: {}", module.name, e);
                 }
                 if i == 0 {
-                    std::thread::sleep(Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_secs(20));
                 }
             }
         }
