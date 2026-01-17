@@ -1,6 +1,7 @@
 use crate::cli::CommonArgs;
 use crate::core::command::{CommandStatus, InterruptedReason};
 use crate::util::print_section;
+use color_eyre::eyre::eyre;
 use color_eyre::owo_colors::OwoColorize;
 use git_wrapper::{
     LogOption, active_branch, check_rebase_conflict, checkout, delete_branch, delete_remote_branch,
@@ -55,7 +56,7 @@ impl Module {
         if is_ancestor {
             skip_reason.push(format!("{} 已经是 {} 的祖先\n", args.from, args.to));
         }
-        if !is_ancestor || !prod && count > 0 {
+        if !is_ancestor || (!prod && (count > 0)) {
             checkout(&args.to, &self.path)?;
             if let Err(e) = merge(&args.from, &self.path) {
                 return if merge_conflict(&self.path)? {
@@ -226,6 +227,13 @@ impl Module {
 
     pub fn list_branches(&self) -> color_eyre::Result<Vec<String>> {
         list_branches(&self.path)
+    }
+
+    pub fn current_branch(&self) -> color_eyre::Result<String> {
+        match active_branch(&self.path) {
+            Ok(branch) => Ok(branch),
+            Err(e) => Err(eyre!("获取当前分支失败: {}", e)),
+        }
     }
 
     pub fn checkout(&self, branch: impl AsRef<str>) -> color_eyre::Result<CommandStatus> {

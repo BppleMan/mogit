@@ -81,7 +81,7 @@ impl FsHandler for TreeNode {
         }
     }
 
-    fn name(&self) -> Cow<str> {
+    fn name(&self) -> Cow<'_, str> {
         match self {
             Self::Dir { path, .. } => path.file_name().expect("No file name").to_string_lossy(),
             Self::File { path, .. } => path.file_name().expect("No file name").to_string_lossy(),

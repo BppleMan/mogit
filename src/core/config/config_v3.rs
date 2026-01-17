@@ -1,10 +1,10 @@
-use crate::core::config::Config;
 use crate::core::config::config_v2::ConfigV2;
+use crate::core::config::prompt::{
+    detect_branches, detect_main, detect_modules, detect_prod, detect_protected,
+};
+use crate::core::config::{Config, ConfigVersion};
 use color_eyre::eyre::eyre;
-use git_wrapper::{list_branches, normalize_branches};
-use inquire::{MultiSelect, Select};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Default, Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
@@ -20,6 +20,51 @@ pub struct ConfigV3 {
     pub last_target: Option<String>,
 }
 
+impl Config for ConfigV3 {
+    fn project_dir(&self) -> &PathBuf {
+        &self.project_dir
+    }
+
+    fn save(&mut self) -> color_eyre::Result<()> {
+        let config_version = ConfigVersion::V3(std::mem::take(self));
+        config_version.save()?;
+        *self = match config_version {
+            ConfigVersion::V3(saved) => saved,
+            _ => unreachable!(),
+        };
+        Ok(())
+    }
+
+    fn init(cwd: impl AsRef<Path>) -> color_eyre::Result<ConfigVersion> {
+        let cwd = cwd.as_ref().canonicalize()?;
+        let config_path = cwd.join(ConfigV3::file_name());
+        if config_path.exists() {
+            return Err(eyre!(
+                "Config file '{}' already exists in '{}'",
+                ConfigV3::file_name(),
+                cwd.display()
+            ));
+        }
+        let project_dir = cwd.clone();
+        let modules = detect_modules(&cwd)?;
+        let branches = detect_branches(&cwd, &modules)?;
+        let main_branch = detect_main(&branches)?;
+        let prod_branch = detect_prod(&branches)?;
+        let protected_branches = detect_protected(&branches)?;
+
+        let config = ConfigVersion::V3(Self {
+            project_dir,
+            modules,
+            main_branch,
+            prod_branch,
+            protected_branches,
+            ..Default::default()
+        });
+        println!("Config: {:#?}", config);
+        Ok(config)
+    }
+}
+
 impl TryFrom<ConfigV2> for ConfigV3 {
     type Error = color_eyre::Report;
 
@@ -33,63 +78,6 @@ impl TryFrom<ConfigV2> for ConfigV3 {
             last_feature: value.last_feature,
             last_target: value.last_target,
         };
-        Ok(config)
-    }
-}
-
-impl ConfigV3 {
-    pub fn init(cwd: impl AsRef<Path>) -> color_eyre::Result<Config> {
-        let cwd = cwd.as_ref().canonicalize()?;
-        let config_path = cwd.join(Config::file_name());
-        if config_path.exists() {
-            return Err(eyre!(
-                "Config file '{}' already exists in '{}'",
-                Config::file_name(),
-                cwd.display()
-            ));
-        }
-        let mut modules = std::fs::read_dir(&cwd)?
-            .flatten()
-            .flat_map(|m| m.path().strip_prefix(&cwd).map(|p| p.to_owned()))
-            .map(|m| m.to_string_lossy().to_string())
-            .collect::<Vec<_>>();
-        modules.insert(0, PathBuf::from(".").to_string_lossy().to_string());
-        let selected_modules = MultiSelect::new(&format!("选择模块 [{}]", cwd.display()), modules)
-            .with_vim_mode(true)
-            .with_page_size(10)
-            .prompt()?
-            .into_iter()
-            .map(|m| PathBuf::from(m.trim().to_string()))
-            .collect::<Vec<_>>();
-        let branches_set = selected_modules
-            .iter()
-            .map(|m| cwd.join(m))
-            .flat_map(list_branches)
-            .map(|b| b.into_iter().collect::<HashSet<_>>())
-            .collect::<Vec<_>>();
-        let branches = normalize_branches(branches_set, HashSet::new());
-        let main_branch = Select::new("选择主分支", branches.clone())
-            .with_vim_mode(true)
-            .with_page_size(10)
-            .prompt()?;
-        let prod_branch = Select::new("选择生产分支", branches.clone())
-            .with_vim_mode(true)
-            .with_page_size(10)
-            .prompt()?;
-        let protected_branches = MultiSelect::new("选择保护分支/业务分支", branches)
-            .with_vim_mode(true)
-            .with_page_size(10)
-            .prompt()?;
-        let config = Config::V3(Self {
-            project_dir: cwd.clone(),
-            modules: selected_modules,
-            main_branch,
-            prod_branch,
-            protected_branches,
-            ..Default::default()
-        });
-        println!("Config: {:#?}", config);
-        config.save()?;
         Ok(config)
     }
 }

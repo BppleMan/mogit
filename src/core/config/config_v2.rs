@@ -1,8 +1,10 @@
-use crate::core::config::Config;
 use crate::core::config::config_v1::ConfigV1;
+use crate::core::config::prompt::{detect_branches, detect_main, detect_modules, detect_prod};
+use crate::core::config::{Config, ConfigVersion};
+use color_eyre::Result;
 use color_eyre::eyre::eyre;
 use git_wrapper::list_branches;
-use inquire::{MultiSelect, Select};
+use inquire::MultiSelect;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -37,54 +39,50 @@ impl TryFrom<ConfigV1> for ConfigV2 {
     }
 }
 
-impl ConfigV2 {
-    pub fn init(cwd: impl AsRef<Path>) -> color_eyre::Result<Config> {
+impl Config for ConfigV2 {
+    fn project_dir(&self) -> &PathBuf {
+        &self.project_dir
+    }
+
+    fn save(&mut self) -> color_eyre::Result<()> {
+        let config_version = ConfigVersion::V2(std::mem::take(self));
+        config_version.save()?;
+        *self = match config_version {
+            ConfigVersion::V2(saved) => saved,
+            _ => unreachable!(),
+        };
+        Ok(())
+    }
+
+    fn init(cwd: impl AsRef<Path>) -> Result<ConfigVersion> {
         let cwd = cwd.as_ref().canonicalize()?;
-        let config_path = cwd.join(Config::file_name());
+        let config_path = cwd.join(Self::file_name());
         if config_path.exists() {
             return Err(eyre!(
                 "Config file '{}' already exists in '{}'",
-                Config::file_name(),
+                Self::file_name(),
                 cwd.display()
             ));
         }
-        let mut modules = std::fs::read_dir(&cwd)?
-            .flatten()
-            .flat_map(|m| m.path().strip_prefix(&cwd).map(|p| p.to_owned()))
-            .map(|m| m.to_string_lossy().to_string())
-            .collect::<Vec<_>>();
-        modules.insert(0, PathBuf::from(".").to_string_lossy().to_string());
-        let selected_modules = MultiSelect::new(&format!("选择模块 [{}]", cwd.display()), modules)
-            .with_vim_mode(true)
-            .with_page_size(10)
-            .prompt()?
-            .into_iter()
-            .map(|m| PathBuf::from(m.trim().to_string()))
-            .collect::<Vec<_>>();
-        let first_module = cwd.join(&selected_modules[0]);
-        let branches = list_branches(first_module)?;
-        let main_branch = Select::new("选择主分支", branches.clone())
-            .with_vim_mode(true)
-            .with_page_size(10)
-            .prompt()?;
-        let prod_branch = Select::new("选择生产分支", branches.clone())
-            .with_vim_mode(true)
-            .with_page_size(10)
-            .prompt()?;
+        let project_dir = cwd.clone();
+        let modules = detect_modules(&cwd)?;
+        let branches = detect_branches(&cwd, &modules)?;
+        let main_branch = detect_main(&branches)?;
+        let prod_branch = detect_prod(&branches)?;
         let need_fetch_branches = MultiSelect::new("选择需要批量 fetch 的分支", branches)
             .with_vim_mode(true)
             .with_page_size(10)
             .prompt()?;
-        let config = Config::V2(Self {
-            project_dir: cwd.clone(),
-            modules: selected_modules,
+        let config = ConfigVersion::V2(Self {
+            project_dir,
+            modules,
             main_branch,
             prod_branch,
             need_fetch_branches,
             ..Default::default()
         });
         println!("Config: {:#?}", config);
-        config.save()?;
+
         Ok(config)
     }
 }

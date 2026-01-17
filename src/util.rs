@@ -1,4 +1,4 @@
-use crate::core::config::Config;
+use crate::core::config::{Config, LatestConfig};
 use color_eyre::eyre::eyre;
 use color_eyre::owo_colors::OwoColorize;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ pub fn search_project_dir(cwd: impl AsRef<Path>) -> color_eyre::Result<PathBuf> 
         return Err(eyre!("{} is not a directory", cwd.as_ref().display()));
     }
     for ancestor in cwd.as_ref().canonicalize()?.ancestors() {
-        let config_path = ancestor.join(Config::file_name());
+        let config_path = ancestor.join(LatestConfig::file_name());
         if config_path.is_file() {
             // 明确检查是否为文件
             return Ok(ancestor.to_path_buf());
@@ -17,7 +17,7 @@ pub fn search_project_dir(cwd: impl AsRef<Path>) -> color_eyre::Result<PathBuf> 
 
     Err(eyre!(
         "Config file '{}' not found in any parent directory of '{}'",
-        Config::file_name(),
+        LatestConfig::file_name(),
         cwd.as_ref().display()
     ))
 }

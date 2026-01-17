@@ -1,4 +1,12 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub struct GitHandlerImpl(pub PathBuf);
+
+impl GitHandler for GitHandlerImpl {
+    fn project_dir(&self) -> &Path {
+        &self.0
+    }
+}
 
 pub trait GitHandler {
     fn project_dir(&self) -> &Path;

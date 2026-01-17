@@ -1,4 +1,5 @@
-use crate::handler::fs_handler::{FsHandler, GitHandlerImpl};
+use crate::handler::fs_handler::FsHandler;
+use crate::handler::git_handler::GitHandlerImpl;
 use crate::tree_node::TreeNode;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ impl FsHandler for RepoBuilder {
         self.root.path()
     }
 
-    fn name(&self) -> Cow<str> {
+    fn name(&self) -> Cow<'_, str> {
         self.root.name()
     }
 

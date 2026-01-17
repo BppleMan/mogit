@@ -2,7 +2,7 @@ pub mod git_log;
 
 use crate::git_wrapper::git_log::GitLog;
 use color_eyre::eyre::eyre;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::BufRead;
 use std::path::Path;
@@ -369,38 +369,27 @@ pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
     Ok(branches.lines().map(|s| s.to_string()).collect())
 }
 
-pub fn normalize_branches(
-    branches_set: Vec<HashSet<String>>,
-    high_priority_branches: HashSet<String>,
-) -> Vec<String> {
-    branches_set
-        .split_first()
-        .map(|(first, rest)| {
-            rest.iter()
-                .fold(first.iter().collect::<HashSet<_>>(), |acc, set| {
-                    acc.intersection(&set.iter().collect()).copied().collect()
-                })
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .map(|mut set| {
-            set.sort_by(|a, b| {
-                let a_weight = if high_priority_branches.contains(a) {
-                    0
-                } else {
-                    1
-                };
-                let b_weight = if high_priority_branches.contains(b) {
-                    0
-                } else {
-                    1
-                };
-                a_weight.cmp(&b_weight).then(a.cmp(b))
-            });
-            set
-        })
-        .unwrap_or_default()
+pub fn normalize_branches<I>(branches_set: Vec<HashSet<String>>, used_branches: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+    I::IntoIter: DoubleEndedIterator<Item = String>,
+{
+    let used_branches = used_branches
+        .into_iter()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| (b, i))
+        .collect::<HashMap<_, _>>();
+    let mut branches = branches_set
+        .into_iter()
+        .flatten()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+
+    branches.sort_by(|a, b| used_branches.get(a).cmp(&used_branches.get(b)).reverse());
+
+    branches
 }
 
 pub fn merge_base(

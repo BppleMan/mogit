@@ -1,0 +1,9 @@
+project_dir = "/Users/bppleman/RustroverProjects/mgit"
+modules = ["."]
+main = "main"
+prod = "main"
+protected = ["main"]
+
+[used_branches]
+buffer = []
+capacity = 10

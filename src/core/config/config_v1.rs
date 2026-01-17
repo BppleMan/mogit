@@ -1,8 +1,9 @@
 use crate::core::config::config_v0::ConfigV0;
+use crate::core::config::{Config, ConfigVersion};
 use git_wrapper::list_branches;
 use inquire::{Confirm, MultiSelect, Text};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Default, Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
 pub struct ConfigV1 {
@@ -54,20 +55,22 @@ impl TryFrom<ConfigV0> for ConfigV1 {
     }
 }
 
-// impl DeprecatedConfig for ConfigV1 {
-//     fn migrate(self) -> color_eyre::Result<Config> {
-//         let branches = list_branches(self.project_dir().join(&self.modules[0]))?;
-//         let config = Config {
-//             version: ConfigVersion::V1,
-//             project_dir: self.project_dir,
-//             modules: self.modules,
-//             main_branch: self.main_branch,
-//             prod_branch: self.prod_branch,
-//             need_fetch_branches: self.need_fetch_branches,
-//             last_feature: branches.get(self.last_selected_from).cloned(),
-//             last_target: branches.get(self.last_selected_to).cloned(),
-//         };
-//         config.save()?;
-//         Ok(config)
-//     }
-// }
+impl Config for ConfigV1 {
+    fn project_dir(&self) -> &PathBuf {
+        &self.project_dir
+    }
+
+    fn save(&mut self) -> color_eyre::Result<()> {
+        let config_version = ConfigVersion::V1(std::mem::take(self));
+        config_version.save()?;
+        *self = match config_version {
+            ConfigVersion::V1(saved) => saved,
+            _ => unreachable!(),
+        };
+        Ok(())
+    }
+
+    fn init(_cwd: impl AsRef<Path>) -> color_eyre::Result<ConfigVersion> {
+        panic!("过旧的配置文件，请重新初始化");
+    }
+}

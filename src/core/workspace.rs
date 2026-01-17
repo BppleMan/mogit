@@ -2,7 +2,7 @@ use crate::cli::{CommonArgs, multi_select_branch, select_branch};
 use crate::core::command::{
     Command, CommandStatus, DeployArg, FetchArg, ManualArg, RenameArg, SquashArg,
 };
-use crate::core::config::Config;
+use crate::core::config::{Config, LatestConfig};
 use crate::core::module::Module;
 use crate::util::{common_prefix, print_section, print_separator};
 use color_eyre::eyre::WrapErr;
@@ -10,11 +10,10 @@ use color_eyre::owo_colors::OwoColorize;
 use git_wrapper::normalize_branches;
 use inquire::{Confirm, Text};
 use std::collections::HashSet;
-use std::time::Duration;
 
 #[derive(Debug, Eq, PartialEq, Clone)]
 pub struct Workspace {
-    pub config: Config,
+    pub config: LatestConfig,
     pub modules: Vec<Module>,
 }
 
@@ -53,8 +52,8 @@ impl Workspace {
     pub fn deploy(&mut self, args: DeployArg) -> color_eyre::Result<()> {
         let common_args = if args.prod {
             CommonArgs {
-                from: self.config.main_branch.clone(),
-                to: self.config.prod_branch.clone(),
+                from: self.config.main.clone(),
+                to: self.config.prod.clone(),
             }
         } else {
             let branches = self.list_branches();
@@ -70,6 +69,7 @@ impl Workspace {
             )?;
             self.config.last_feature = Some(selected_feature_branch.clone());
             self.config.last_target = Some(selected_target_branch.clone());
+            self.config.use_branch(selected_feature_branch.clone());
             self.config.save()?;
             CommonArgs {
                 from: selected_feature_branch,
@@ -78,6 +78,11 @@ impl Workspace {
         };
         println!("将 [{}] 发布至 [{}]", common_args.from, common_args.to);
 
+        let current_branches = self
+            .modules
+            .iter()
+            .map(Module::current_branch)
+            .collect::<Vec<_>>();
         let results = self
             .modules
             .iter_mut()
@@ -90,7 +95,7 @@ impl Workspace {
             .map(|(i, result)| (&self.modules[i], result))
             .map(|(m, result)| {
                 match result {
-                    Err(e) => eprintln!("{}", e),
+                    Err(e) => eprintln!("{e}"),
                     Ok(status) => match status {
                         CommandStatus::Success => {
                             println!("{}", format!("{} 已部署", &m.name).green())
@@ -113,12 +118,16 @@ impl Workspace {
                 if let Err(e) = module.push_branch(&common_args.to) {
                     eprintln!("{}: {}", module.name, e);
                 }
-                if let Err(e) = module.checkout(&common_args.from) {
+                let checkout = match (args.prod, &current_branches[i]) {
+                    (true, Ok(branch)) => branch,
+                    _ => &common_args.from,
+                };
+                if let Err(e) = module.checkout(checkout) {
                     eprintln!("{}: {}", module.name, e);
                 }
-                if i == 0 {
-                    std::thread::sleep(Duration::from_secs(20));
-                }
+                // if i == 0 {
+                //     std::thread::sleep(Duration::from_secs(20));
+                // }
             }
         }
         Ok(())
@@ -126,9 +135,9 @@ impl Workspace {
 
     pub fn fetch(&mut self, _args: FetchArg) -> color_eyre::Result<()> {
         let branches = self.list_branches();
-        self.config.protected_branches = multi_select_branch(
+        self.config.protected = multi_select_branch(
             "选择需要 fetch 的分支",
-            std::mem::take(&mut self.config.protected_branches),
+            std::mem::take(&mut self.config.protected),
             branches,
         )?;
         self.config.save()?;
@@ -136,7 +145,7 @@ impl Workspace {
         let results = self
             .modules
             .iter_mut()
-            .map(|m| m.fetch(self.config.protected_branches.to_vec()))
+            .map(|m| m.fetch(self.config.protected.to_vec()))
             .collect::<Vec<_>>();
 
         results
@@ -145,10 +154,10 @@ impl Workspace {
             .map(|(i, result)| (&self.modules[i], result))
             .map(|(m, result)| {
                 match result {
-                    Err(e) => eprintln!("{}", e),
+                    Err(e) => eprintln!("{e}"),
                     Ok(status) => match status {
                         CommandStatus::Success => {}
-                        CommandStatus::Interrupted(reason) => println!("{}", reason),
+                        CommandStatus::Interrupted(reason) => println!("{reason}"),
                         CommandStatus::Skipped(reasons) => {
                             Self::print_skipped_reasons(&m.name, reasons)
                         }
@@ -173,7 +182,7 @@ impl Workspace {
         let results = self
             .modules
             .iter_mut()
-            .map(|m| m.squash(&self.config.main_branch, &selected_feature, args.max_lines))
+            .map(|m| m.squash(&self.config.main, &selected_feature, args.max_lines))
             .collect::<Vec<_>>();
 
         let patches = self.config.project_dir.join("patches");
@@ -186,13 +195,13 @@ impl Workspace {
             .enumerate()
             .flat_map(|(i, result)| match result {
                 Err(e) => {
-                    eprintln!("{}", e);
+                    eprintln!("{e}");
                     None
                 }
                 Ok(status) => match status {
                     CommandStatus::Success => Some(i),
                     CommandStatus::Interrupted(reason) => {
-                        println!("{}", reason);
+                        println!("{reason}");
                         if let Err(e) = self.modules[i].rebase_continue() {
                             eprintln!("{}: {}", self.modules[i].name, e);
                             None
@@ -225,7 +234,7 @@ impl Workspace {
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
         );
-        println!("{}", common_prefix);
+        println!("{common_prefix}");
         let prefix = Text::new("输入需要批量重命名的前缀")
             .with_default(common_prefix)
             .prompt()?;
@@ -253,12 +262,14 @@ impl Workspace {
     }
 
     pub fn list_branches(&self) -> Vec<String> {
-        let high_priority_branches = self
-            .config
-            .protected_branches
-            .iter()
-            .cloned()
-            .collect::<HashSet<_>>();
+        let mut high_priority_branches = self.config.protected.clone();
+        high_priority_branches.extend(
+            self.config
+                .used_branches
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
         let branches_set = self
             .modules
             .iter()
@@ -271,7 +282,7 @@ impl Workspace {
     }
 
     pub fn print_skipped_reasons(name: &str, reasons: impl IntoIterator<Item = String>) {
-        println!("{}", format!("{} 已跳过: ", name).yellow());
+        println!("{}", format!("{name} 已跳过: ").yellow());
         println!(
             "{}",
             reasons
@@ -292,18 +303,15 @@ impl Workspace {
     }
 }
 
-impl TryFrom<Config> for Workspace {
+impl TryFrom<LatestConfig> for Workspace {
     type Error = color_eyre::Report;
 
-    fn try_from(value: Config) -> Result<Self, Self::Error> {
-        let modules = value
+    fn try_from(config: LatestConfig) -> Result<Self, Self::Error> {
+        let modules = config
             .modules
             .iter()
-            .map(|m| Module::new(m.display().to_string(), &value.project_dir))
+            .map(|m| Module::new(m.display().to_string(), &config.project_dir))
             .collect::<color_eyre::Result<Vec<_>>>()?;
-        Ok(Self {
-            config: value,
-            modules,
-        })
+        Ok(Self { config, modules })
     }
 }
