@@ -22,6 +22,7 @@ pub struct ConfigV4 {
 
 impl ConfigV4 {
     pub fn use_branch(&mut self, branch: String) {
+        self.last_feature = Some(branch.clone());
         if let Some((i, _)) = self
             .used_branches
             .iter()

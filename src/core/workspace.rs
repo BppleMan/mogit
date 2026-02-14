@@ -1,6 +1,6 @@
 use crate::cli::{CommonArgs, multi_select_branch, select_branch};
 use crate::core::command::{
-    Command, CommandStatus, DeployArg, FetchArg, ManualArg, RenameArg, SquashArg,
+    CheckoutArg, Command, CommandStatus, DeployArg, FetchArg, ManualArg, RenameArg, SquashArg,
 };
 use crate::core::config::{Config, LatestConfig};
 use crate::core::module::Module;
@@ -23,6 +23,7 @@ impl Workspace {
             Command::Init => unreachable!(),
             Command::Manual(args) => self.manual(args),
             Command::Deploy(args) => self.deploy(args),
+            Command::Checkout(args) => self.checkout(args),
             Command::Fetch(args) => self.fetch(args),
             Command::Squash(args) => self.squash(args),
             Command::Rename(args) => self.rename(args),
@@ -67,7 +68,6 @@ impl Workspace {
                 self.config.last_target.as_deref().unwrap_or_default(),
                 branches.clone(),
             )?;
-            self.config.last_feature = Some(selected_feature_branch.clone());
             self.config.last_target = Some(selected_target_branch.clone());
             self.config.use_branch(selected_feature_branch.clone());
             self.config.save()?;
@@ -130,6 +130,35 @@ impl Workspace {
                 // }
             }
         }
+        Ok(())
+    }
+
+    pub fn checkout(&mut self, _args: CheckoutArg) -> color_eyre::Result<()> {
+        let branches = self.list_branches();
+        let selected_branch = select_branch(
+            "选择切换分支",
+            self.config.last_feature.as_deref().unwrap_or_default(),
+            branches.clone(),
+        )?;
+        self.config.use_branch(selected_branch.clone());
+        self.config.save()?;
+
+        println!("正在切换至 [{}]", selected_branch);
+
+        let results = self
+            .modules
+            .iter_mut()
+            .map(|m| m.checkout(&selected_branch))
+            .collect::<color_eyre::Result<Vec<_>>>()?;
+
+        for result in results {
+            match result {
+                CommandStatus::Success => {}
+                CommandStatus::Interrupted(reason) => eprintln!("切换分支中断: {}", reason),
+                CommandStatus::Skipped(reasons) => Self::print_skipped_reasons("切换分支", reasons),
+            }
+        }
+
         Ok(())
     }
 

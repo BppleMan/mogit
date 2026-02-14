@@ -6,6 +6,7 @@ pub enum Command {
     Init,
     Manual(ManualArg),
     Deploy(DeployArg),
+    Checkout(CheckoutArg),
     Fetch(FetchArg),
     Squash(SquashArg),
     Rename(RenameArg),
@@ -22,6 +23,9 @@ pub struct DeployArg {
     #[arg(long, default_value = "false")]
     pub prod: bool,
 }
+
+#[derive(Default, Debug, Clone, Args)]
+pub struct CheckoutArg {}
 
 #[derive(Debug, Clone, Args)]
 pub struct FetchArg {}

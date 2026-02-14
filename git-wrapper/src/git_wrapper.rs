@@ -387,7 +387,13 @@ where
         .into_iter()
         .collect::<Vec<_>>();
 
-    branches.sort_by(|a, b| used_branches.get(a).cmp(&used_branches.get(b)).reverse());
+    branches.sort_by(|a, b| {
+        used_branches
+            .get(a)
+            .cmp(&used_branches.get(b))
+            .reverse()
+            .then(a.cmp(b))
+    });
 
     branches
 }
