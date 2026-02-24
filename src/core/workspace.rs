@@ -5,11 +5,12 @@ use crate::core::command::{
 use crate::core::config::{Config, LatestConfig};
 use crate::core::module::Module;
 use crate::util::{common_prefix, print_section, print_separator};
-use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::{OptionExt, WrapErr};
 use color_eyre::owo_colors::OwoColorize;
+use color_eyre::Result;
 use git_wrapper::normalize_branches;
 use inquire::{Confirm, Text};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Eq, PartialEq, Clone)]
 pub struct Workspace {
@@ -18,7 +19,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn run(&mut self, command: Command) -> color_eyre::Result<()> {
+    pub fn run(&mut self, command: Command) -> Result<()> {
         match command {
             Command::Init => unreachable!(),
             Command::Manual(args) => self.manual(args),
@@ -30,7 +31,7 @@ impl Workspace {
         }
     }
 
-    pub fn manual(&mut self, command: ManualArg) -> color_eyre::Result<()> {
+    pub fn manual(&mut self, command: ManualArg) -> Result<()> {
         let command_string = command.args.join(" ");
         let mut results = self
             .modules
@@ -50,7 +51,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn deploy(&mut self, args: DeployArg) -> color_eyre::Result<()> {
+    pub fn deploy(&mut self, args: DeployArg) -> Result<()> {
         let common_args = if args.prod {
             CommonArgs {
                 from: self.config.main.clone(),
@@ -60,7 +61,7 @@ impl Workspace {
             let branches = self.list_branches();
             let selected_feature_branch = select_branch(
                 "选择功能分支",
-                self.config.last_feature.as_deref().unwrap_or_default(),
+                self.current_branch().unwrap_or_default(),
                 branches.clone(),
             )?;
             let selected_target_branch = select_branch(
@@ -133,7 +134,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn checkout(&mut self, _args: CheckoutArg) -> color_eyre::Result<()> {
+    pub fn checkout(&mut self, _args: CheckoutArg) -> Result<()> {
         let branches = self.list_branches();
         let selected_branch = select_branch(
             "选择切换分支",
@@ -149,7 +150,7 @@ impl Workspace {
             .modules
             .iter_mut()
             .map(|m| m.checkout(&selected_branch))
-            .collect::<color_eyre::Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?;
 
         for result in results {
             match result {
@@ -162,7 +163,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn fetch(&mut self, _args: FetchArg) -> color_eyre::Result<()> {
+    pub fn fetch(&mut self, _args: FetchArg) -> Result<()> {
         let branches = self.list_branches();
         self.config.protected = multi_select_branch(
             "选择需要 fetch 的分支",
@@ -194,11 +195,11 @@ impl Workspace {
                 };
                 Ok(())
             })
-            .collect::<color_eyre::Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?;
         Ok(())
     }
 
-    pub fn squash(&mut self, args: SquashArg) -> color_eyre::Result<()> {
+    pub fn squash(&mut self, args: SquashArg) -> Result<()> {
         let branches = self.list_branches();
         let selected_feature = select_branch(
             "选择功能分支",
@@ -253,7 +254,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn rename(&mut self, _args: RenameArg) -> color_eyre::Result<()> {
+    pub fn rename(&mut self, _args: RenameArg) -> Result<()> {
         let branches = self.list_branches();
 
         let selected_branch = multi_select_branch("选择需要 rename 的分支", vec![], branches)?;
@@ -289,8 +290,27 @@ impl Workspace {
 
         Ok(())
     }
+}
 
-    pub fn list_branches(&self) -> Vec<String> {
+impl Workspace {
+    fn current_branch(&self) -> Result<String> {
+        let current_branches = self
+            .modules
+            .iter()
+            .map(Module::current_branch)
+            .collect::<Result<Vec<_>>>()?;
+        current_branches.into_iter()
+            .fold(HashMap::new(), |mut acc, branch| {
+                *acc.entry(branch).or_insert(0) += 1;
+                acc
+            })
+            .into_iter()
+            .max_by_key(|(_, c)| *c)
+            .map(|(b, _)| b)
+            .ok_or_eyre("无法获取当前分支")
+    }
+
+    fn list_branches(&self) -> Vec<String> {
         let mut high_priority_branches = self.config.protected.clone();
         high_priority_branches.extend(
             self.config
@@ -310,7 +330,7 @@ impl Workspace {
         normalize_branches(branches_set, high_priority_branches)
     }
 
-    pub fn print_skipped_reasons(name: &str, reasons: impl IntoIterator<Item = String>) {
+    fn print_skipped_reasons(name: &str, reasons: impl IntoIterator<Item = String>) {
         println!("{}", format!("{name} 已跳过: ").yellow());
         println!(
             "{}",
@@ -323,7 +343,7 @@ impl Workspace {
         );
     }
 
-    pub fn wait_confirm_for_push(&self) -> color_eyre::Result<bool> {
+    fn wait_confirm_for_push(&self) -> color_eyre::Result<bool> {
         Confirm::new("是否继续推送？")
             .with_default(true)
             .with_help_message("确保分支可用性")
