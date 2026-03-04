@@ -2,15 +2,16 @@ use crate::cli::{CommonArgs, multi_select_branch, select_branch};
 use crate::core::command::{
     CheckoutArg, Command, CommandStatus, DeployArg, FetchArg, ManualArg, RenameArg, SquashArg,
 };
-use crate::core::config::{Config, LatestConfig};
+use crate::core::config::{Config, ConfigVersion, LatestConfig};
 use crate::core::module::Module;
-use crate::util::{common_prefix, print_section, print_separator};
-use color_eyre::eyre::{OptionExt, WrapErr};
+use crate::util::{common_prefix, print_section, print_separator, search_project_dir};
+use color_eyre::eyre::{bail, OptionExt, WrapErr};
 use color_eyre::owo_colors::OwoColorize;
 use color_eyre::Result;
 use git_wrapper::normalize_branches;
 use inquire::{Confirm, Text};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 #[derive(Debug, Eq, PartialEq, Clone)]
 pub struct Workspace {
@@ -19,16 +20,34 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn run(&mut self, command: Command) -> Result<()> {
+    pub fn run(command: Command, cwd: PathBuf) -> Result<()> {
+        let config = match command {
+            Command::Init => Self::init(cwd)?,
+            _ => LatestConfig::from_project_dir(search_project_dir(&cwd)?)?
+        };
+        let mut workspace: Workspace = config.try_into()?;
         match command {
-            Command::Init => unreachable!(),
-            Command::Manual(args) => self.manual(args),
-            Command::Deploy(args) => self.deploy(args),
-            Command::Checkout(args) => self.checkout(args),
-            Command::Fetch(args) => self.fetch(args),
-            Command::Squash(args) => self.squash(args),
-            Command::Rename(args) => self.rename(args),
-        }
+            Command::Init => Ok(()),
+            Command::Manual(args) => workspace.manual(args),
+            Command::Deploy(args) => workspace.deploy(args),
+            Command::Checkout(args) => workspace.checkout(args),
+            Command::Fetch(args) => workspace.fetch(args),
+            Command::Squash(args) => workspace.squash(args),
+            Command::Rename(args) => workspace.rename(args),
+        }?;
+        Ok(())
+    }
+
+    pub fn init(cwd: PathBuf) -> Result<LatestConfig> {
+        let config = LatestConfig::init(&cwd)?;
+        println!("Config file created at: {}", config.file_path().display());
+        println!("{:#?}", config);
+        let mut config = match config {
+            ConfigVersion::V4(config) => config,
+            _ => bail!("无法初始化配置，版本不兼容"),
+        };
+        config.save()?;
+        Ok(config)
     }
 
     pub fn manual(&mut self, command: ManualArg) -> Result<()> {

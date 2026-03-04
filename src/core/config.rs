@@ -48,9 +48,12 @@ pub trait Config: Serialize + Sized {
                     ConfigVersion::V1(config) => ConfigVersion::V2(config.try_into()?),
                     ConfigVersion::V2(config) => ConfigVersion::V3(config.try_into()?),
                     ConfigVersion::V3(config) => ConfigVersion::V4(config.try_into()?),
-                    ConfigVersion::V4(config) => break config, // 这里指的是跳出循环而不是match，实际上不会binding给current
+                    ConfigVersion::V4(mut config) => {
+                        // 已经是最新版本，保存后返回
+                        config.save()?;
+                        break config;
+                    }
                 };
-                current.save()?;
             }
         };
         Ok(config)
