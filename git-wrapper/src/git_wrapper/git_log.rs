@@ -18,11 +18,11 @@ impl TryFrom<&str> for GitLog {
     type Error = color_eyre::Report;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        let (_, sha) = value
-            .rsplit_once(' ')
+        let (sha, message) = value
+            .split_once('\x1f')
             .ok_or_else(|| eyre!("Invalid git log format"))?;
         Ok(Self {
-            message: value.to_string(),
+            message: message.to_string(),
             sha: sha.to_string(),
         })
     }

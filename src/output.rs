@@ -311,13 +311,13 @@ impl DeployModuleReport {
             .push(DeployStepReport::warning("已暂停", "等待手动继续"));
     }
 
-    pub fn mark_merge_continued(&mut self, raw_output: GitStepOutput) {
+    pub fn mark_merge_continued(&mut self, raw_outputs: Vec<GitStepOutput>) {
         self.state = DeployModuleState::Merged;
         self.change = "冲突已继续合并".to_string();
         self.note = "等待推送".to_string();
         self.steps
             .push(DeployStepReport::success("已继续", "冲突已继续合并"));
-        self.raw_outputs.push(raw_output);
+        self.raw_outputs.extend(raw_outputs);
     }
 
     pub fn mark_merge_continue_failed(&mut self, error: impl ToString) {
@@ -604,7 +604,7 @@ pub fn print_conflict_details(reports: &[DeployModuleReport]) {
     println!();
 }
 
-fn style_step_status<'a>(status: &'a str, tone: DeployStepTone) -> console::StyledObject<&'a str> {
+fn style_step_status(status: &str, tone: DeployStepTone) -> console::StyledObject<&str> {
     match tone {
         DeployStepTone::Success => style(status).green().bold(),
         DeployStepTone::Warning => style(status).yellow().bold(),

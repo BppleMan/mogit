@@ -1,363 +1,292 @@
+mod command;
+mod command_arg;
 pub mod git_log;
+mod runner;
 
-use crate::git_wrapper::git_log::GitLog;
-use color_eyre::eyre::eyre;
+pub use command::{command, command_builder, command_cwd};
+pub use command_arg::{CommandArg, CommandArgs};
+use git_log::GitLog;
+pub use runner::{GitCommandOutput, git_failure};
+
+use color_eyre::eyre::{Result, bail};
+use runner::{run_capture, run_checked_capture, run_interactive};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::BufRead;
-use std::path::Path;
-use std::process::{ExitStatus, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-fn build_git_command(command: impl AsRef<str>, cwd: impl AsRef<Path>) -> std::process::Command {
-    let mut child = std::process::Command::new("git");
-    child.arg(command.as_ref()).current_dir(cwd);
-    child
+const COPY_SEQUENCE_TODO_AND_STOP: &str =
+    r#"sh -c 'cp "$1" "$MGIT_REBASE_TODO"; exit 1' mgit-sequence-editor"#;
+const RESTORE_SEQUENCE_TODO: &str = r#"sh -c 'cp "$MGIT_REBASE_TODO" "$1"' mgit-sequence-editor"#;
+
+fn git(
+    template: impl AsRef<str>,
+    args: impl Into<CommandArgs>,
+    cwd: impl AsRef<Path>,
+) -> Result<Command> {
+    command_cwd(template, args, cwd)
 }
 
-#[derive(Debug, Clone)]
-pub struct GitCommandOutput {
-    pub status: ExitStatus,
-    pub stdout: String,
-    pub stderr: String,
+fn capture(
+    template: impl AsRef<str>,
+    args: impl Into<CommandArgs>,
+    cwd: impl AsRef<Path>,
+) -> Result<GitCommandOutput> {
+    run_capture(git(template, args, cwd)?)
 }
 
-impl GitCommandOutput {
-    pub fn success(&self) -> bool {
-        self.status.success()
-    }
-
-    pub fn combined_output(&self) -> String {
-        [self.stdout.trim(), self.stderr.trim()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
+fn checked(
+    template: impl AsRef<str>,
+    args: impl Into<CommandArgs>,
+    cwd: impl AsRef<Path>,
+    context: impl AsRef<str>,
+) -> Result<GitCommandOutput> {
+    run_checked_capture(git(template, args, cwd)?, context)
 }
 
-fn captured_output(mut command: std::process::Command) -> color_eyre::Result<GitCommandOutput> {
-    let output = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()?;
-    Ok(GitCommandOutput {
-        status: output.status,
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-    })
+fn checked_no_editor(
+    template: impl AsRef<str>,
+    args: impl Into<CommandArgs>,
+    cwd: impl AsRef<Path>,
+    context: impl AsRef<str>,
+) -> Result<GitCommandOutput> {
+    let mut command = git(template, args, cwd)?;
+    disable_git_editor(&mut command);
+    run_checked_capture(command, context)
 }
 
-pub fn manual(command_string: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let args = command_string.as_ref().split(' ').collect::<Vec<_>>();
-    if args.is_empty() {
-        return Err(eyre!("Command string is empty"));
-    }
-    let status = build_git_command(args[0], cwd)
-        .args(args[1..].iter())
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!(
-            "Failed to run command: [git {}]",
-            command_string.as_ref()
-        ));
-    }
-    Ok(())
+fn disable_git_editor(command: &mut Command) {
+    command
+        .env("GIT_EDITOR", "true")
+        .env("VISUAL", "true")
+        .env("EDITOR", "true");
 }
 
-pub fn init(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("init", &cwd).spawn()?.wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to init git for {}", cwd.as_ref().display()));
-    }
-    Ok(())
+pub fn manual(command_string: impl AsRef<str>, cwd: impl AsRef<Path>) -> Result<()> {
+    let template = format!("git {}", command_string.as_ref());
+    run_interactive(
+        git(&template, (), cwd)?,
+        format!("git {}", command_string.as_ref()),
+    )
 }
 
-pub fn init_bare(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("init", &cwd)
-        .arg("--bare")
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to init git for {}", cwd.as_ref().display()));
-    }
-    Ok(())
+pub fn init(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    checked(
+        "git init",
+        (),
+        &cwd,
+        format!("Failed to init git for {}", cwd.as_ref().display()),
+    )
+}
+
+pub fn init_bare(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    checked(
+        "git init --bare",
+        (),
+        &cwd,
+        format!("Failed to init bare git for {}", cwd.as_ref().display()),
+    )
 }
 
 pub fn add_remote(
     name: impl AsRef<str>,
     url: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
-    let status = build_git_command("remote", &cwd)
-        .args(["add", name.as_ref(), url.as_ref()])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to add remote for {}", cwd.as_ref().display()));
-    }
-    Ok(())
+) -> Result<GitCommandOutput> {
+    checked(
+        "git remote add ${name} ${url}",
+        (("name", name), ("url", url)),
+        &cwd,
+        format!("Failed to add remote for {}", cwd.as_ref().display()),
+    )
 }
 
-pub fn add(path: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("add", &cwd)
-        .arg(path.as_ref())
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Add failed"));
-    }
-    Ok(())
+pub fn add(path: impl AsRef<str>, cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    checked("git add ${path}", [("path", path)], cwd, "Add failed")
 }
 
-pub fn commit(message: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("commit", &cwd)
-        .args(["-m", message.as_ref()])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!(
+pub fn commit(message: impl AsRef<str>, cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    let message = message.as_ref();
+    checked(
+        "git commit -m ${message}",
+        [("message", message)],
+        &cwd,
+        format!(
             "Failed to commit {} for {}",
-            message.as_ref(),
+            message,
             cwd.as_ref().display()
-        ));
-    }
-    Ok(())
+        ),
+    )
 }
 
-pub fn active_branch(cwd: impl AsRef<Path>) -> color_eyre::Result<String> {
-    let output = build_git_command("symbolic-ref", &cwd)
-        .args(["--quiet", "--short", "HEAD"])
-        .output()?;
-    if !output.status.success() {
-        return Err(eyre!(
-            "Failed to get active branch for {}",
-            cwd.as_ref().display()
-        ));
-    }
-    let branch = String::from_utf8_lossy(&output.stdout);
-    Ok(branch.trim().to_string())
+pub fn active_branch(cwd: impl AsRef<Path>) -> Result<String> {
+    let output = checked(
+        "git symbolic-ref --quiet --short HEAD",
+        (),
+        &cwd,
+        format!("Failed to get active branch for {}", cwd.as_ref().display()),
+    )?;
+    Ok(output.stdout.trim().to_string())
 }
 
 pub fn new_branch(
     branch: impl AsRef<str>,
     target: Option<impl AsRef<str>>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
-    let target = target.as_ref().map(|s| s.as_ref()).unwrap_or("HEAD");
-    let status = build_git_command("switch", cwd)
-        .args(["-c", branch.as_ref(), target])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!(
-            "Failed to create new branch {} into {}",
-            branch.as_ref(),
-            target
-        ));
-    }
-    Ok(())
-}
-
-pub fn new_branch_captured(
-    branch: impl AsRef<str>,
-    target: Option<impl AsRef<str>>,
-    cwd: impl AsRef<Path>,
-) -> color_eyre::Result<GitCommandOutput> {
-    let target = target.as_ref().map(|s| s.as_ref()).unwrap_or("HEAD");
-    let mut command = build_git_command("switch", cwd);
-    command.args(["-c", branch.as_ref(), target]);
-    captured_output(command)
+) -> Result<GitCommandOutput> {
+    let branch = branch.as_ref();
+    let target = target
+        .as_ref()
+        .map(|s| s.as_ref().to_string())
+        .unwrap_or_else(|| "HEAD".to_string());
+    checked(
+        "git switch -c ${branch} ${target}",
+        (("branch", branch), ("target", target)),
+        cwd,
+        format!("Failed to create new branch {}", branch),
+    )
 }
 
 pub fn rename_branch(
     branch: impl AsRef<str>,
     new_name: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
-    let status = build_git_command("branch", cwd)
-        .args(["-m", branch.as_ref(), new_name.as_ref()])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!(
-            "Failed to rename branch {} to {}",
-            branch.as_ref(),
-            new_name.as_ref()
-        ));
-    }
-    Ok(())
-}
-
-pub fn rename_branch_captured(
-    branch: impl AsRef<str>,
-    new_name: impl AsRef<str>,
-    cwd: impl AsRef<Path>,
-) -> color_eyre::Result<GitCommandOutput> {
-    let mut command = build_git_command("branch", cwd);
-    command.args(["-m", branch.as_ref(), new_name.as_ref()]);
-    captured_output(command)
+) -> Result<GitCommandOutput> {
+    let branch = branch.as_ref();
+    let new_name = new_name.as_ref();
+    checked(
+        "git branch -m ${branch} ${new_name}",
+        (("branch", branch), ("new_name", new_name)),
+        cwd,
+        format!("Failed to rename branch {} to {}", branch, new_name),
+    )
 }
 
 pub fn get_upstream_branch(
     branch: impl AsRef<str>,
     remote: Option<impl AsRef<str>>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<Option<String>> {
+) -> Result<Option<String>> {
     let remote = remote
         .map(|r| r.as_ref().to_string())
-        .unwrap_or("origin".to_string());
-    let output = build_git_command("rev-parse", &cwd)
-        .args([
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            &format!("{}@{{upstream}}", branch.as_ref()),
-        ])
-        .output()?;
+        .unwrap_or_else(|| "origin".to_string());
+    let output = capture(
+        "git rev-parse --abbrev-ref --symbolic-full-name ${branch}@{upstream}",
+        [("branch", branch)],
+        &cwd,
+    )?;
     if !output.status.success() {
         return Ok(None);
     }
-    let upstream = String::from_utf8_lossy(&output.stdout);
+    let upstream = output.stdout.trim();
     if upstream.is_empty() {
         Ok(None)
     } else {
         let remote_prefix = format!("{}/", remote);
         Ok(Some(
-            upstream
-                .trim()
-                .trim_start_matches(&remote_prefix)
-                .to_string(),
+            upstream.trim_start_matches(&remote_prefix).to_string(),
         ))
     }
 }
 
-pub fn delete_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("branch", cwd)
-        .args(["-D", branch.as_ref()])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to delete branch {}", branch.as_ref()));
-    }
-    Ok(())
-}
-
-pub fn delete_branch_captured(
-    branch: impl AsRef<str>,
-    cwd: impl AsRef<Path>,
-) -> color_eyre::Result<GitCommandOutput> {
-    let mut command = build_git_command("branch", cwd);
-    command.args(["-D", branch.as_ref()]);
-    captured_output(command)
+pub fn delete_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    let branch = branch.as_ref();
+    checked(
+        "git branch -D ${branch}",
+        [("branch", branch)],
+        cwd,
+        format!("Failed to delete branch {}", branch),
+    )
 }
 
 pub fn delete_remote_branch(
     remote: Option<impl AsRef<str>>,
     branch: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
+) -> Result<GitCommandOutput> {
+    let branch = branch.as_ref();
     let remote = remote
         .map(|r| r.as_ref().to_string())
-        .unwrap_or("origin".to_string());
-    let status = build_git_command("push", cwd.as_ref())
-        .args([&remote, "--delete", branch.as_ref()])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!(
+        .unwrap_or_else(|| "origin".to_string());
+    checked(
+        "git push ${remote} --delete ${branch}",
+        (("remote", remote.clone()), ("branch", branch)),
+        cwd,
+        format!(
             "Failed to delete remote branch {} on remote {}",
-            branch.as_ref(),
-            remote
-        ));
-    }
-    Ok(())
+            branch, remote
+        ),
+    )
 }
 
-pub fn checkout(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("checkout", cwd)
-        .arg(branch.as_ref())
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to checkout branch {}", branch.as_ref()));
-    }
-    Ok(())
+pub fn checkout(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    let branch = branch.as_ref();
+    checked(
+        "git checkout ${branch}",
+        [("branch", branch)],
+        cwd,
+        format!("Failed to checkout branch {}", branch),
+    )
 }
 
-pub fn checkout_captured(
-    branch: impl AsRef<str>,
-    cwd: impl AsRef<Path>,
-) -> color_eyre::Result<GitCommandOutput> {
-    let mut command = build_git_command("checkout", cwd);
-    command.arg(branch.as_ref());
-    captured_output(command)
-}
-
-pub fn push(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("push", cwd.as_ref()).spawn()?.wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to push for {}", cwd.as_ref().display()));
-    }
-    Ok(())
+pub fn push(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    checked(
+        "git push",
+        (),
+        &cwd,
+        format!("Failed to push for {}", cwd.as_ref().display()),
+    )
 }
 
 pub fn push_branch(
     remote: Option<impl AsRef<str>>,
     branch: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
+) -> Result<GitCommandOutput> {
+    let branch = branch.as_ref();
     let remote = remote
         .map(|r| r.as_ref().to_string())
-        .unwrap_or("origin".to_string());
-    let status = build_git_command("push", cwd.as_ref())
-        .args([&remote, branch.as_ref()])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!(
-            "Failed to push branch {} to remote {}",
-            branch.as_ref(),
-            remote
-        ));
-    }
-    Ok(())
+        .unwrap_or_else(|| "origin".to_string());
+    checked(
+        "git push ${remote} ${branch}",
+        (("remote", remote.clone()), ("branch", branch)),
+        cwd,
+        format!("Failed to push branch {} to remote {}", branch, remote),
+    )
 }
 
-pub fn push_force(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("push", cwd.as_ref())
-        .arg("--force")
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to force push for {}", cwd.as_ref().display()));
-    }
-    Ok(())
+pub fn push_force(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    checked(
+        "git push --force",
+        (),
+        &cwd,
+        format!("Failed to force push for {}", cwd.as_ref().display()),
+    )
 }
 
-pub fn pull(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("pull", cwd.as_ref()).spawn()?.wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to pull for {}", cwd.as_ref().display()));
-    }
-    Ok(())
+pub fn pull(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    checked_no_editor(
+        "git pull --no-edit",
+        (),
+        &cwd,
+        format!("Failed to pull for {}", cwd.as_ref().display()),
+    )
 }
 
-pub fn merge_conflict(cwd: impl AsRef<Path>) -> color_eyre::Result<bool> {
-    let output = build_git_command("rev-parse", cwd)
-        .args(["-q", "--verify", "MERGE_HEAD"])
-        .output()?;
+pub fn merge_conflict(cwd: impl AsRef<Path>) -> Result<bool> {
+    let output = capture("git rev-parse -q --verify MERGE_HEAD", (), cwd)?;
     Ok(output.status.success())
 }
 
-pub fn unmerged_files(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
-    let output = build_git_command("diff", cwd)
-        .args(["--name-only", "--diff-filter=U"])
-        .output()?;
-    if !output.status.success() {
-        return Err(eyre!("Failed to list unmerged files"));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
+pub fn unmerged_files(cwd: impl AsRef<Path>) -> Result<Vec<String>> {
+    let output = checked(
+        "git diff --name-only --diff-filter=U",
+        (),
+        cwd,
+        "Failed to list unmerged files",
+    )?;
+    Ok(output
+        .stdout
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -365,72 +294,182 @@ pub fn unmerged_files(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> 
         .collect())
 }
 
-pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("merge", cwd)
-        .arg(branch.as_ref())
-        .arg("--no-ff")
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to merge branch {}", branch.as_ref()));
+pub fn enter_merge_pending_message(
+    branch: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> Result<GitCommandOutput> {
+    capture(
+        "git merge ${branch} --no-ff --no-commit --no-edit",
+        [("branch", branch)],
+        cwd,
+    )
+}
+
+pub fn finish_pending_merge(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    let message_file = pending_merge_message_path(&cwd)?;
+    checked_no_editor(
+        "git commit -F ${message_file} --cleanup=strip",
+        [("message_file", message_file.display().to_string())],
+        cwd,
+        "Failed to finish pending merge",
+    )
+}
+
+pub fn last_commit_stat(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    capture("git show --stat --format=", (), cwd)
+}
+
+pub fn pending_merge_message_path(cwd: impl AsRef<Path>) -> Result<PathBuf> {
+    let output = checked(
+        "git rev-parse --git-path MERGE_MSG",
+        (),
+        &cwd,
+        "Failed to resolve MERGE_MSG path",
+    )?;
+    let path = PathBuf::from(output.stdout.trim());
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Ok(cwd.as_ref().join(path))
+    }
+}
+
+pub fn edit_pending_merge_message(cwd: impl AsRef<Path>) -> Result<()> {
+    let message_file = pending_merge_message_path(&cwd)?;
+    edit_file_with_git_editor(message_file, cwd)
+}
+
+pub fn edit_file_with_git_editor(path: impl AsRef<Path>, cwd: impl AsRef<Path>) -> Result<()> {
+    let editor = checked(
+        "git var GIT_EDITOR",
+        (),
+        &cwd,
+        "Failed to resolve git editor",
+    )?
+    .stdout
+    .trim()
+    .to_string();
+    if editor.is_empty() {
+        bail!("Git editor is empty");
+    }
+    let script = format!("{editor} \"$1\"");
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(script)
+        .arg("mgit-editor")
+        .arg(path.as_ref())
+        .current_dir(cwd);
+    run_interactive(command, "Git editor")
+}
+
+pub fn merge_continue(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    edit_pending_merge_message(&cwd)?;
+    finish_pending_merge(cwd)
+}
+
+pub fn rebase(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    let branch = branch.as_ref();
+    checked(
+        "git rebase ${branch}",
+        [("branch", branch)],
+        cwd,
+        format!("Failed to rebase branch {}", branch),
+    )
+}
+
+pub fn check_rebase_conflict(cwd: impl AsRef<Path>) -> Result<bool> {
+    let rebase_merge = git_path("rebase-merge", &cwd)?;
+    let rebase_apply = git_path("rebase-apply", &cwd)?;
+    Ok(fs::exists(rebase_merge)? || fs::exists(rebase_apply)?)
+}
+
+pub fn pending_rebase_message_path(cwd: impl AsRef<Path>) -> Result<Option<PathBuf>> {
+    for path in ["rebase-merge/message", "rebase-apply/final-commit"] {
+        let path = git_path(path, &cwd)?;
+        if fs::exists(&path)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+pub fn edit_pending_rebase_message(cwd: impl AsRef<Path>) -> Result<()> {
+    if let Some(message_file) = pending_rebase_message_path(&cwd)? {
+        edit_file_with_git_editor(message_file, cwd)?;
     }
     Ok(())
 }
 
-pub fn last_commit_stat_captured(cwd: impl AsRef<Path>) -> color_eyre::Result<GitCommandOutput> {
-    let mut command = build_git_command("show", cwd);
-    command.args(["--stat", "--format="]);
-    captured_output(command)
+pub fn rebase_continue(cwd: impl AsRef<Path>) -> Result<GitCommandOutput> {
+    edit_pending_rebase_message(&cwd)?;
+    checked_no_editor(
+        "git rebase --continue",
+        (),
+        cwd,
+        "Failed to continue rebase",
+    )
 }
 
-pub fn merge_continue(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("merge", cwd)
-        .arg("--continue")
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to merge-continue"));
+pub fn enter_interactive_rebase_pending_todo(
+    oldest: impl AsRef<str>,
+    newest: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> Result<PathBuf> {
+    let oldest = oldest.as_ref();
+    let newest = newest.as_ref();
+    let todo_file = git_path("MGIT_REBASE_TODO", &cwd)?;
+    let _ = fs::remove_file(&todo_file);
+    let mut command = git(
+        "git rebase -i ${oldest} ${newest}",
+        (("oldest", oldest), ("newest", newest)),
+        &cwd,
+    )?;
+    disable_git_editor(&mut command);
+    command
+        .env("MGIT_REBASE_TODO", &todo_file)
+        .env("GIT_SEQUENCE_EDITOR", COPY_SEQUENCE_TODO_AND_STOP);
+    let output = run_capture(command)?;
+    if fs::exists(&todo_file)? {
+        Ok(todo_file)
+    } else {
+        Err(git_failure(
+            format!(
+                "Failed to enter interactive rebase pending todo for {} into {}",
+                newest, oldest
+            ),
+            &output,
+        ))
     }
-    Ok(())
-}
-
-pub fn rebase(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    let status = build_git_command("rebase", cwd)
-        .arg(branch.as_ref())
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to rebase branch {}", branch.as_ref()));
-    }
-    Ok(())
-}
-
-pub fn check_rebase_conflict(cwd: impl AsRef<Path>) -> color_eyre::Result<bool> {
-    let rebase_merge_exists = fs::exists(cwd.as_ref().join(".git").join("rebase-merge"))?;
-    let rebase_apply_exists = fs::exists(cwd.as_ref().join(".git").join("rebase-apply"))?;
-    Ok(rebase_merge_exists || rebase_apply_exists)
-}
-
-pub fn rebase_continue(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
-    rebase("--continue", cwd.as_ref())
 }
 
 pub fn interactive_rebase(
     oldest: impl AsRef<str>,
     newest: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
-    let status = build_git_command("rebase", cwd)
-        .args(["-i", oldest.as_ref(), newest.as_ref()])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!(
+) -> Result<()> {
+    let oldest = oldest.as_ref();
+    let newest = newest.as_ref();
+    let todo_file = enter_interactive_rebase_pending_todo(oldest, newest, &cwd)?;
+    edit_file_with_git_editor(&todo_file, &cwd)?;
+    let mut command = git(
+        "git rebase -i ${oldest} ${newest}",
+        (("oldest", oldest), ("newest", newest)),
+        &cwd,
+    )?;
+    disable_git_editor(&mut command);
+    command
+        .env("MGIT_REBASE_TODO", todo_file)
+        .env("GIT_SEQUENCE_EDITOR", RESTORE_SEQUENCE_TODO);
+    let result = run_checked_capture(
+        command,
+        format!(
             "Failed to interactive-rebase branch {} into {}",
-            newest.as_ref(),
-            oldest.as_ref()
-        ));
-    }
+            newest, oldest
+        ),
+    );
+    let _ = fs::remove_file(git_path("MGIT_REBASE_TODO", &cwd)?);
+    result?;
     Ok(())
 }
 
@@ -438,29 +477,25 @@ pub fn reset(
     to: impl AsRef<str>,
     mode: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
-    let status = build_git_command("reset", &cwd)
-        .args([mode.as_ref(), to.as_ref()])
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to reset for {}", to.as_ref()));
-    }
-    Ok(())
+) -> Result<GitCommandOutput> {
+    let to = to.as_ref();
+    let mode = mode.as_ref();
+    checked(
+        "git reset ${mode} ${to}",
+        (("mode", mode), ("to", to)),
+        cwd,
+        format!("Failed to reset for {}", to),
+    )
 }
 
-pub fn list_branches(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
-    let output = build_git_command("for-each-ref", &cwd)
-        .args([r#"--format=%(refname:short)"#, "refs/heads"])
-        .output()?;
-    if !output.status.success() {
-        return Err(eyre!(
-            "Failed to list branches for {}",
-            cwd.as_ref().display()
-        ));
-    }
-    let branches = String::from_utf8_lossy(&output.stdout);
-    Ok(branches.lines().map(|s| s.to_string()).collect())
+pub fn list_branches(cwd: impl AsRef<Path>) -> Result<Vec<String>> {
+    let output = checked(
+        r#"git for-each-ref "--format=%(refname:short)" refs/heads"#,
+        (),
+        &cwd,
+        format!("Failed to list branches for {}", cwd.as_ref().display()),
+    )?;
+    Ok(output.stdout.lines().map(ToString::to_string).collect())
 }
 
 pub fn normalize_branches<I>(branches_set: Vec<HashSet<String>>, used_branches: I) -> Vec<String>
@@ -496,20 +531,21 @@ pub fn merge_base(
     from: impl AsRef<str>,
     to: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<String> {
-    let output = build_git_command("merge-base", &cwd)
-        .args([from.as_ref(), to.as_ref()])
-        .output()?;
-    if !output.status.success() {
-        return Err(eyre!(
+) -> Result<String> {
+    let from = from.as_ref();
+    let to = to.as_ref();
+    let output = checked(
+        "git merge-base ${from} ${to}",
+        (("from", from), ("to", to)),
+        &cwd,
+        format!(
             "Failed to find merge-base {} {} for {}",
-            from.as_ref(),
-            to.as_ref(),
+            from,
+            to,
             cwd.as_ref().display()
-        ));
-    }
-    let point = String::from_utf8_lossy(&output.stdout);
-    Ok(point.trim().to_string())
+        ),
+    )?;
+    Ok(output.stdout.trim().to_string())
 }
 
 /// from..to 的提交数量
@@ -518,19 +554,15 @@ pub fn rev_list_count(
     from: impl AsRef<str>,
     to: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<usize> {
-    let output = build_git_command("rev-list", &cwd)
-        .arg("--count")
-        .arg(format!("{}..{}", from.as_ref(), to.as_ref()))
-        .output()?;
-    if !output.status.success() {
-        return Err(eyre!(
-            "Failed to list branches for {}",
-            cwd.as_ref().display()
-        ));
-    }
-    let count = String::from_utf8_lossy(&output.stdout);
-    Ok(count.trim().parse::<usize>()?)
+) -> Result<usize> {
+    let rev_range = format!("{}..{}", from.as_ref(), to.as_ref());
+    let output = checked(
+        "git rev-list --count ${rev_range}",
+        [("rev_range", rev_range)],
+        &cwd,
+        format!("Failed to count commits for {}", cwd.as_ref().display()),
+    )?;
+    Ok(output.stdout.trim().parse::<usize>()?)
 }
 
 /// from..to 的提交数量
@@ -539,7 +571,7 @@ pub fn merge_base_count(
     from: impl AsRef<str>,
     to: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<usize> {
+) -> Result<usize> {
     let point = merge_base(&from, &to, &cwd)?;
     let count = rev_list_count(point, &from, &cwd)?;
     Ok(count)
@@ -549,34 +581,45 @@ pub fn is_ancestor(
     from: impl AsRef<str>,
     to: impl AsRef<str>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<bool> {
-    let output = build_git_command("merge-base", &cwd)
-        .args(["--is-ancestor", from.as_ref(), to.as_ref()])
-        .output()?;
-    Ok(output.status.success())
+) -> Result<bool> {
+    let from = from.as_ref();
+    let to = to.as_ref();
+    let output = capture(
+        "git merge-base --is-ancestor ${from} ${to}",
+        (("from", from), ("to", to)),
+        cwd,
+    )?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(git_failure(
+            format!("Failed to check whether {} is ancestor of {}", from, to),
+            &output,
+        )),
+    }
 }
 
 pub fn fetch_branches(
     branches: impl IntoIterator<Item = impl AsRef<str>>,
     remote: Option<impl AsRef<str>>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<()> {
+) -> Result<GitCommandOutput> {
     let remote = remote
         .map(|r| r.as_ref().to_string())
-        .unwrap_or("origin".to_string());
+        .unwrap_or_else(|| "origin".to_string());
     let branches = branches
         .into_iter()
         .map(|b| format!("{}:{}", b.as_ref(), b.as_ref()))
         .collect::<Vec<_>>();
-    let status = build_git_command("fetch", &cwd)
-        .arg(remote)
-        .args(&branches)
-        .spawn()?
-        .wait()?;
-    if !status.success() {
-        return Err(eyre!("Failed to fetch branch {:?}", branches));
-    }
-    Ok(())
+    checked(
+        "git fetch ${remote} ${branches}",
+        (
+            ("remote", remote),
+            ("branches", CommandArg::many(branches.clone())),
+        ),
+        cwd,
+        format!("Failed to fetch branch {:?}", branches),
+    )
 }
 
 pub fn log<BI, BT, OI>(
@@ -584,40 +627,35 @@ pub fn log<BI, BT, OI>(
     options: OI,
     max_lines: usize,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<Vec<GitLog>>
+) -> Result<Vec<GitLog>>
 where
     BI: IntoIterator<Item = BT>,
     BT: AsRef<str>,
     OI: IntoIterator<Item = LogOption>,
 {
-    let branches = branches.into_iter().collect::<Vec<_>>();
-    let options = options.into_iter().collect::<Vec<_>>();
-    let max_lines = max_lines.to_string();
-    let output = build_git_command("log", &cwd)
-        .args(branches.iter().map(|b| b.as_ref()))
-        .args(options.iter().map(|o| o.option_str()))
-        .args(["-n", &max_lines, "--date-order"])
-        .stdout(Stdio::piped())
-        .spawn()?
-        .wait_with_output()?;
-    if !output.status.success() {
-        return Err(eyre!(
-            "Failed to log branches {:?} for {}",
-            branches.iter().map(|b| b.as_ref()).collect::<Vec<_>>(),
-            cwd.as_ref().display()
-        ));
-    }
-    let logs = output
-        .stdout
-        .lines()
-        .map_while(Result::ok)
-        .map(|line| {
-            let (_, r) = line.trim().rsplit_once(' ').unwrap_or_default();
-            let sha = r.to_string();
-            GitLog { message: line, sha }
-        })
+    let branches = branches
+        .into_iter()
+        .map(|b| b.as_ref().to_string())
         .collect::<Vec<_>>();
-    Ok(logs)
+    let options = options
+        .into_iter()
+        .map(|o| o.option_str().to_string())
+        .collect::<Vec<_>>();
+    let output = checked(
+        "git log ${branches} ${options} -n ${max_lines} --date-order",
+        [
+            ("branches", CommandArg::many(branches.clone())),
+            ("options", CommandArg::many(options)),
+            ("max_lines", max_lines.to_string().into()),
+        ],
+        &cwd,
+        format!(
+            "Failed to log branches {:?} for {}",
+            branches,
+            cwd.as_ref().display()
+        ),
+    )?;
+    output.stdout.lines().map(GitLog::try_from).collect()
 }
 
 pub fn format_patch(
@@ -625,30 +663,44 @@ pub fn format_patch(
     source: impl AsRef<str>,
     target_dir: impl AsRef<Path>,
     cwd: impl AsRef<Path>,
-) -> color_eyre::Result<String> {
+) -> Result<String> {
+    let branch = branch.as_ref();
     let target_path = target_dir
         .as_ref()
         .join(format!("{}.patch", source.as_ref()));
-    if let Some(parent) = target_path.parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = target_path.parent()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent)?;
     }
-    let output = build_git_command("format-patch", &cwd)
-        .args(["-1", branch.as_ref()])
-        .arg(format!("--output={}", target_path.display()))
-        .arg(branch.as_ref())
-        .stdout(Stdio::piped())
-        .spawn()?
-        .wait_with_output()?;
-    if !output.status.success() {
-        return Err(eyre!(
+    let output_arg = format!("--output={}", target_path.display());
+    let output = checked(
+        "git format-patch -1 ${branch} ${output} ${branch}",
+        (("branch", branch), ("output", output_arg)),
+        &cwd,
+        format!(
             "Failed to format patch for branch {} in {}",
-            branch.as_ref(),
+            branch,
             target_path.display()
-        ));
+        ),
+    )?;
+    Ok(output.stdout)
+}
+
+fn git_path(path: impl AsRef<str>, cwd: impl AsRef<Path>) -> Result<PathBuf> {
+    let path_arg = path.as_ref();
+    let output = checked(
+        "git rev-parse --git-path ${path}",
+        [("path", path_arg)],
+        &cwd,
+        format!("Failed to resolve git path {}", path_arg),
+    )?;
+    let path = PathBuf::from(output.stdout.trim());
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Ok(cwd.as_ref().join(path))
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -666,7 +718,7 @@ impl LogOption {
             LogOption::Graph => "--graph",
             LogOption::Oneline => "--oneline",
             LogOption::Color => "--color",
-            LogOption::Pretty => "--pretty=format:%s %H",
+            LogOption::Pretty => "--pretty=format:%H\x1f%s",
         }
     }
 }
@@ -674,13 +726,15 @@ impl LogOption {
 #[cfg(test)]
 mod test {
     use super::{
-        LogOption, build_git_command, captured_output, fetch_branches, init, is_ancestor,
-        merge_base, merge_base_count, rev_list_count,
+        LogOption, add, checkout, commit, edit_pending_merge_message, enter_merge_pending_message,
+        fetch_branches, init, init_bare, is_ancestor, last_commit_stat, merge_base,
+        merge_base_count, merge_conflict, pending_merge_message_path, rev_list_count,
     };
+    use std::fs;
 
     #[test]
     #[ignore = "依赖本机外部仓库和固定分支，仅用于手动验证"]
-    pub fn test_merge_base() -> color_eyre::Result<()> {
+    pub fn test_merge_base() -> Result<()> {
         color_eyre::install()?;
         let point = merge_base(
             "master-invite_code",
@@ -707,7 +761,7 @@ mod test {
 
     #[test]
     #[ignore = "依赖本机外部仓库和固定分支，仅用于手动验证"]
-    pub fn test_is_ancestor() -> color_eyre::Result<()> {
+    pub fn test_is_ancestor() -> Result<()> {
         color_eyre::install()?;
         let is_ancestor = is_ancestor(
             "master-invite_code",
@@ -727,7 +781,7 @@ mod test {
 
     #[test]
     #[ignore = "依赖本机外部仓库和远端状态，仅用于手动验证"]
-    pub fn test_fetch_branches() -> color_eyre::Result<()> {
+    pub fn test_fetch_branches() -> Result<()> {
         color_eyre::install()?;
 
         fetch_branches(
@@ -741,7 +795,7 @@ mod test {
 
     #[test]
     #[ignore = "依赖本机外部仓库和固定分支，仅用于手动验证"]
-    pub fn test_log() -> color_eyre::Result<()> {
+    pub fn test_log() -> Result<()> {
         color_eyre::install()?;
         let logs = crate::git_wrapper::log(
             vec!["master-invite_code", "master"],
@@ -754,30 +808,221 @@ mod test {
     }
 
     #[test]
-    pub fn test_captured_output_success() -> color_eyre::Result<()> {
+    fn captured_output_success() -> Result<()> {
         let repo = tempfile::tempdir()?;
         init(repo.path())?;
 
-        let mut command = build_git_command("status", repo.path());
-        command.arg("--short");
-        let output = captured_output(command)?;
+        let output = last_commit_stat(repo.path())?;
 
-        assert!(output.success());
-        assert!(output.stderr.trim().is_empty());
+        assert!(!output.success());
+        assert!(!output.combined_output().trim().is_empty());
         Ok(())
     }
 
     #[test]
-    pub fn test_captured_output_failure() -> color_eyre::Result<()> {
+    fn enters_merge_pending_message_without_committing() -> Result<()> {
+        let repo = repo_with_clean_merge()?;
+
+        let output = enter_merge_pending_message("feature", repo.path())?;
+
+        assert!(output.success(), "{}", output.combined_output());
+        assert!(merge_conflict(repo.path())?);
+        assert!(pending_merge_message_path(repo.path())?.exists());
+        assert_ne!(active_subject(repo.path())?, "Merge branch 'feature'");
+        Ok(())
+    }
+
+    #[test]
+    fn finishes_pending_merge_message_file_with_cleanup() -> Result<()> {
+        let repo = repo_with_conflict()?;
+        enter_merge_pending_message("feature", repo.path())?;
+        fs::write(repo.path().join("file.txt"), "resolved\n")?;
+        add("file.txt", repo.path())?;
+        let message_file = pending_merge_message_path(repo.path())?;
+        fs::write(
+            &message_file,
+            "Merge branch 'feature'\n\nEdited body\n# Conflicts:\n#\tfile.txt\n",
+        )?;
+
+        let output = super::finish_pending_merge(repo.path())?;
+
+        assert!(output.success(), "{}", output.combined_output());
+        assert_eq!(active_subject(repo.path())?, "Merge branch 'feature'");
+        assert_eq!(active_body(repo.path())?.trim(), "Edited body");
+        assert!(!repo.path().join(".git").join("MERGE_HEAD").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn edit_pending_merge_message_uses_git_editor_without_git_opening_editor() -> Result<()> {
+        let repo = repo_with_clean_merge()?;
+        enter_merge_pending_message("feature", repo.path())?;
+        let editor = repo.path().join("editor.sh");
+        fs::write(
+            &editor,
+            "#!/bin/sh\nprintf '\\nEdited by fake editor\\n' >> \"$1\"\n",
+        )?;
+        make_executable(&editor)?;
+        let editor_value = editor.display().to_string();
+        checked_test_config(repo.path(), "core.editor", &editor_value)?;
+
+        edit_pending_merge_message(repo.path())?;
+        let output = super::finish_pending_merge(repo.path())?;
+
+        assert!(output.success(), "{}", output.combined_output());
+        assert!(active_body(repo.path())?.contains("Edited by fake editor"));
+        Ok(())
+    }
+
+    #[test]
+    fn interactive_rebase_uses_mgit_editor_for_todo() -> Result<()> {
+        let repo = empty_repo()?;
+        fs::write(repo.path().join("file.txt"), "base\n")?;
+        add("file.txt", repo.path())?;
+        commit("base", repo.path())?;
+        fs::write(repo.path().join("first.txt"), "first\n")?;
+        add("first.txt", repo.path())?;
+        commit("first", repo.path())?;
+        fs::write(repo.path().join("second.txt"), "second\n")?;
+        add("second.txt", repo.path())?;
+        commit("second", repo.path())?;
+        let editor = repo.path().join("drop-second.sh");
+        fs::write(
+            &editor,
+            "#!/bin/sh\nawk '!/ second$/' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+        )?;
+        make_executable(&editor)?;
+        let editor_value = editor.display().to_string();
+        checked_test_config(repo.path(), "core.editor", &editor_value)?;
+
+        super::interactive_rebase("HEAD~2", "master", repo.path())?;
+
+        assert_eq!(active_subject(repo.path())?, "first");
+        assert!(!repo.path().join("second.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn rebase_continue_uses_mgit_editor_for_rebase_message() -> Result<()> {
+        let repo = repo_with_conflict()?;
+        checkout("feature", repo.path())?;
+        let err =
+            super::rebase("master", repo.path()).expect_err("rebase should stop for the conflict");
+        assert!(
+            err.to_string().contains("Failed to rebase"),
+            "unexpected error: {err}"
+        );
+        assert!(super::check_rebase_conflict(repo.path())?);
+        assert!(super::pending_rebase_message_path(repo.path())?.is_some());
+        fs::write(repo.path().join("file.txt"), "resolved\n")?;
+        add("file.txt", repo.path())?;
+        let editor = repo.path().join("edit-rebase-message.sh");
+        fs::write(
+            &editor,
+            "#!/bin/sh\nprintf '\\nEdited rebase body\\n' >> \"$1\"\n",
+        )?;
+        make_executable(&editor)?;
+        let editor_value = editor.display().to_string();
+        checked_test_config(repo.path(), "core.editor", &editor_value)?;
+
+        let output = super::rebase_continue(repo.path())?;
+
+        assert!(output.success(), "{}", output.combined_output());
+        assert_eq!(active_subject(repo.path())?, "feature");
+        assert!(active_body(repo.path())?.contains("Edited rebase body"));
+        assert!(!super::check_rebase_conflict(repo.path())?);
+        Ok(())
+    }
+
+    fn repo_with_clean_merge() -> Result<tempfile::TempDir> {
+        let repo = empty_repo()?;
+        fs::write(repo.path().join("base.txt"), "base\n")?;
+        add("base.txt", repo.path())?;
+        commit("base", repo.path())?;
+        super::new_branch("feature", Option::<&str>::None, repo.path())?;
+        fs::write(repo.path().join("feature.txt"), "feature\n")?;
+        add("feature.txt", repo.path())?;
+        commit("feature", repo.path())?;
+        checkout("master", repo.path())?;
+        Ok(repo)
+    }
+
+    fn repo_with_conflict() -> Result<tempfile::TempDir> {
+        let repo = empty_repo()?;
+        fs::write(repo.path().join("file.txt"), "base\n")?;
+        add("file.txt", repo.path())?;
+        commit("base", repo.path())?;
+        super::new_branch("feature", Option::<&str>::None, repo.path())?;
+        fs::write(repo.path().join("file.txt"), "feature\n")?;
+        add("file.txt", repo.path())?;
+        commit("feature", repo.path())?;
+        checkout("master", repo.path())?;
+        fs::write(repo.path().join("file.txt"), "master\n")?;
+        add("file.txt", repo.path())?;
+        commit("master", repo.path())?;
+        Ok(repo)
+    }
+
+    fn empty_repo() -> Result<tempfile::TempDir> {
         let repo = tempfile::tempdir()?;
         init(repo.path())?;
+        checked_test_config(repo.path(), "user.name", "Tester")?;
+        checked_test_config(repo.path(), "user.email", "tester@example.com")?;
+        Ok(repo)
+    }
 
-        let mut command = build_git_command("rev-parse", repo.path());
-        command.args(["--verify", "missing-ref"]);
-        let output = captured_output(command)?;
+    fn checked_test_config(repo: &std::path::Path, key: &str, value: &str) -> Result<()> {
+        let output = super::checked(
+            "git config ${key} ${value}",
+            [("key", key), ("value", value)],
+            repo,
+            format!("Failed to set config {}", key),
+        )?;
+        assert!(output.success());
+        Ok(())
+    }
 
-        assert!(!output.success());
-        assert!(!output.combined_output().trim().is_empty());
+    fn active_subject(repo: &std::path::Path) -> Result<String> {
+        let output = super::checked(
+            "git log -1 --pretty=format:%s",
+            (),
+            repo,
+            "Failed to read subject",
+        )?;
+        Ok(output.stdout)
+    }
+
+    fn active_body(repo: &std::path::Path) -> Result<String> {
+        let output = super::checked(
+            "git log -1 --pretty=format:%b",
+            (),
+            repo,
+            "Failed to read body",
+        )?;
+        Ok(output.stdout)
+    }
+
+    #[cfg(unix)]
+    fn make_executable(path: &std::path::Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions)?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn make_executable(_path: &std::path::Path) -> Result<()> {
+        Ok(())
+    }
+
+    use color_eyre::Result;
+
+    #[allow(dead_code)]
+    fn _keeps_init_bare_referenced() -> Result<()> {
+        let repo = tempfile::tempdir()?;
+        init_bare(repo.path())?;
         Ok(())
     }
 }

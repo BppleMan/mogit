@@ -555,13 +555,7 @@ impl Workspace {
 
     fn list_branches(&self) -> Vec<String> {
         let mut high_priority_branches = self.config.protected.clone();
-        high_priority_branches.extend(
-            self.config
-                .used_branches
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
+        high_priority_branches.extend(self.config.used_branches.to_vec());
         let branches_set = self
             .modules
             .iter()

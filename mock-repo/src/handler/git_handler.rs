@@ -103,7 +103,14 @@ pub trait GitHandler {
     where
         Self: Sized,
     {
-        git_wrapper::merge(branch, self.project_dir())?;
+        let output = git_wrapper::enter_merge_pending_message(branch, self.project_dir())?;
+        if !output.success() {
+            return Err(git_wrapper::git_failure(
+                "Failed to enter merge pending state",
+                &output,
+            ));
+        }
+        git_wrapper::finish_pending_merge(self.project_dir())?;
         Ok(self)
     }
 
