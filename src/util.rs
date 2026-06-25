@@ -16,7 +16,7 @@ pub fn search_project_dir(cwd: impl AsRef<Path>) -> color_eyre::Result<PathBuf> 
     }
 
     Err(eyre!(
-        "Config file '{}' not found in any parent directory of '{}'",
+        "配置文件 '{}' 不存在于 '{}' 的任一父目录中",
         LatestConfig::file_name(),
         cwd.as_ref().display()
     ))

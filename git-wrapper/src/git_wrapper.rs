@@ -6,12 +6,46 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::BufRead;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 
 fn build_git_command(command: impl AsRef<str>, cwd: impl AsRef<Path>) -> std::process::Command {
     let mut child = std::process::Command::new("git");
     child.arg(command.as_ref()).current_dir(cwd);
     child
+}
+
+#[derive(Debug, Clone)]
+pub struct GitCommandOutput {
+    pub status: ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl GitCommandOutput {
+    pub fn success(&self) -> bool {
+        self.status.success()
+    }
+
+    pub fn combined_output(&self) -> String {
+        [self.stdout.trim(), self.stderr.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn captured_output(mut command: std::process::Command) -> color_eyre::Result<GitCommandOutput> {
+    let output = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+    Ok(GitCommandOutput {
+        status: output.status,
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+    })
 }
 
 pub fn manual(command_string: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
@@ -126,6 +160,17 @@ pub fn new_branch(
     Ok(())
 }
 
+pub fn new_branch_captured(
+    branch: impl AsRef<str>,
+    target: Option<impl AsRef<str>>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<GitCommandOutput> {
+    let target = target.as_ref().map(|s| s.as_ref()).unwrap_or("HEAD");
+    let mut command = build_git_command("switch", cwd);
+    command.args(["-c", branch.as_ref(), target]);
+    captured_output(command)
+}
+
 pub fn rename_branch(
     branch: impl AsRef<str>,
     new_name: impl AsRef<str>,
@@ -143,6 +188,16 @@ pub fn rename_branch(
         ));
     }
     Ok(())
+}
+
+pub fn rename_branch_captured(
+    branch: impl AsRef<str>,
+    new_name: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<GitCommandOutput> {
+    let mut command = build_git_command("branch", cwd);
+    command.args(["-m", branch.as_ref(), new_name.as_ref()]);
+    captured_output(command)
 }
 
 pub fn get_upstream_branch(
@@ -188,6 +243,15 @@ pub fn delete_branch(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_ey
     Ok(())
 }
 
+pub fn delete_branch_captured(
+    branch: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<GitCommandOutput> {
+    let mut command = build_git_command("branch", cwd);
+    command.args(["-D", branch.as_ref()]);
+    captured_output(command)
+}
+
 pub fn delete_remote_branch(
     remote: Option<impl AsRef<str>>,
     branch: impl AsRef<str>,
@@ -219,6 +283,15 @@ pub fn checkout(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::R
         return Err(eyre!("Failed to checkout branch {}", branch.as_ref()));
     }
     Ok(())
+}
+
+pub fn checkout_captured(
+    branch: impl AsRef<str>,
+    cwd: impl AsRef<Path>,
+) -> color_eyre::Result<GitCommandOutput> {
+    let mut command = build_git_command("checkout", cwd);
+    command.arg(branch.as_ref());
+    captured_output(command)
 }
 
 pub fn push(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
@@ -277,6 +350,21 @@ pub fn merge_conflict(cwd: impl AsRef<Path>) -> color_eyre::Result<bool> {
     Ok(output.status.success())
 }
 
+pub fn unmerged_files(cwd: impl AsRef<Path>) -> color_eyre::Result<Vec<String>> {
+    let output = build_git_command("diff", cwd)
+        .args(["--name-only", "--diff-filter=U"])
+        .output()?;
+    if !output.status.success() {
+        return Err(eyre!("Failed to list unmerged files"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToString::to_string)
+        .collect())
+}
+
 pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
     let status = build_git_command("merge", cwd)
         .arg(branch.as_ref())
@@ -287,6 +375,12 @@ pub fn merge(branch: impl AsRef<str>, cwd: impl AsRef<Path>) -> color_eyre::Resu
         return Err(eyre!("Failed to merge branch {}", branch.as_ref()));
     }
     Ok(())
+}
+
+pub fn last_commit_stat_captured(cwd: impl AsRef<Path>) -> color_eyre::Result<GitCommandOutput> {
+    let mut command = build_git_command("show", cwd);
+    command.args(["--stat", "--format="]);
+    captured_output(command)
 }
 
 pub fn merge_continue(cwd: impl AsRef<Path>) -> color_eyre::Result<()> {
@@ -580,10 +674,12 @@ impl LogOption {
 #[cfg(test)]
 mod test {
     use super::{
-        LogOption, fetch_branches, is_ancestor, merge_base, merge_base_count, rev_list_count,
+        LogOption, build_git_command, captured_output, fetch_branches, init, is_ancestor,
+        merge_base, merge_base_count, rev_list_count,
     };
 
     #[test]
+    #[ignore = "依赖本机外部仓库和固定分支，仅用于手动验证"]
     pub fn test_merge_base() -> color_eyre::Result<()> {
         color_eyre::install()?;
         let point = merge_base(
@@ -610,6 +706,7 @@ mod test {
     }
 
     #[test]
+    #[ignore = "依赖本机外部仓库和固定分支，仅用于手动验证"]
     pub fn test_is_ancestor() -> color_eyre::Result<()> {
         color_eyre::install()?;
         let is_ancestor = is_ancestor(
@@ -629,6 +726,7 @@ mod test {
     }
 
     #[test]
+    #[ignore = "依赖本机外部仓库和远端状态，仅用于手动验证"]
     pub fn test_fetch_branches() -> color_eyre::Result<()> {
         color_eyre::install()?;
 
@@ -642,6 +740,7 @@ mod test {
     }
 
     #[test]
+    #[ignore = "依赖本机外部仓库和固定分支，仅用于手动验证"]
     pub fn test_log() -> color_eyre::Result<()> {
         color_eyre::install()?;
         let logs = crate::git_wrapper::log(
@@ -651,6 +750,34 @@ mod test {
             "/Users/bppleman/liaoyu/liaoyu",
         )?;
         println!("{}", logs.join("\n"));
+        Ok(())
+    }
+
+    #[test]
+    pub fn test_captured_output_success() -> color_eyre::Result<()> {
+        let repo = tempfile::tempdir()?;
+        init(repo.path())?;
+
+        let mut command = build_git_command("status", repo.path());
+        command.arg("--short");
+        let output = captured_output(command)?;
+
+        assert!(output.success());
+        assert!(output.stderr.trim().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    pub fn test_captured_output_failure() -> color_eyre::Result<()> {
+        let repo = tempfile::tempdir()?;
+        init(repo.path())?;
+
+        let mut command = build_git_command("rev-parse", repo.path());
+        command.args(["--verify", "missing-ref"]);
+        let output = captured_output(command)?;
+
+        assert!(!output.success());
+        assert!(!output.combined_output().trim().is_empty());
         Ok(())
     }
 }

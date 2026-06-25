@@ -1,9 +1,9 @@
+version = "V4"
 project_dir = "/Users/bppleman/RustroverProjects/mgit"
 modules = ["."]
 main = "main"
 prod = "main"
 protected = ["main"]
-
-[used_branches]
-buffer = []
-capacity = 10
+used_branches = ["codex/polish-cli-output"]
+last_feature = "codex/polish-cli-output"
+last_target = "main"

@@ -72,12 +72,18 @@ mod tests {
 
         let temp_dir = Builder::new().prefix("mock-repo-builder").tempdir()?;
 
-        let builder = super::RepoBuilder::new(temp_dir.path().join("../../tests"))
+        let builder = super::RepoBuilder::new(temp_dir.path().join("repo"))
             .file(
                 "README.md",
                 Some("# Hello World\n\nThis is a test repository.".to_string()),
             )
-            .git(|git| git.init()?.add_all()?.commit("Initial Commit"))?
+            .git(|git| {
+                git.init()?
+                    .manual("config user.email test@example.com")?
+                    .manual("config user.name Test")?
+                    .add_all()?
+                    .commit("Initial Commit")
+            })?
             .dir_recursive("src", |src| {
                 src.file(
                     "main.rs",

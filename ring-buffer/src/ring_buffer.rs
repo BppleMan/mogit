@@ -59,7 +59,7 @@ where
             return;
         }
         while self.buffer.len() >= self.capacity {
-            self.buffer.pop_back();
+            self.buffer.pop_front();
         }
         self.buffer.push_back(item);
     }

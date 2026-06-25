@@ -10,6 +10,9 @@ pub struct Cli {
 
     #[arg(long, short)]
     pub cwd: Option<PathBuf>,
+
+    #[arg(long, global = true, default_value_t = false)]
+    pub verbose: bool,
 }
 
 #[derive(Debug, Clone, Args)]

@@ -1,13 +1,18 @@
 use crate::cli::CommonArgs;
-use crate::core::command::{CommandStatus, InterruptedReason};
+use crate::core::command::{
+    CommandStatus, DeployOutcome, FetchOutcome, GitStepOutput, InterruptedReason, MergeSummary,
+    RenameOutcome, TargetSyncStatus,
+};
 use crate::util::print_section;
-use color_eyre::eyre::eyre;
+use color_eyre::eyre::{WrapErr, eyre};
 use color_eyre::owo_colors::OwoColorize;
 use git_wrapper::{
-    LogOption, active_branch, check_rebase_conflict, checkout, delete_branch, delete_remote_branch,
+    GitCommandOutput, LogOption, active_branch, check_rebase_conflict,
+    checkout_captured as git_checkout_captured, delete_branch_captured, delete_remote_branch,
     fetch_branches, format_patch, get_upstream_branch, interactive_rebase, is_ancestor,
-    list_branches, log, merge, merge_base, merge_base_count, merge_conflict, merge_continue,
-    new_branch, pull, push_branch, rebase_continue, rename_branch, rev_list_count,
+    last_commit_stat_captured, list_branches, log, merge, merge_base, merge_base_count,
+    merge_conflict, merge_continue, new_branch_captured, pull, push_branch, rebase_continue,
+    rename_branch_captured, rev_list_count, unmerged_files,
 };
 use inquire::{Confirm, MultiSelect};
 use std::path::{Path, PathBuf};
@@ -33,7 +38,7 @@ impl Module {
 
     pub fn manual(&mut self, command_string: impl AsRef<str>) -> color_eyre::Result<CommandStatus> {
         print_section(&self.name, 5, Some(40));
-        println!("Running [{}] ......", command_string.as_ref());
+        println!("正在执行 [{}] ......", command_string.as_ref());
         let mut child = std::process::Command::new("zsh");
         child
             .arg("-c")
@@ -43,10 +48,20 @@ impl Module {
         Ok(CommandStatus::Success)
     }
 
-    pub fn deploy(&mut self, args: &CommonArgs, prod: bool) -> color_eyre::Result<CommandStatus> {
-        print_section(&self.name, 5, Some(40));
-        checkout(&args.from, &self.path)?;
+    pub fn deploy(&mut self, args: &CommonArgs, prod: bool) -> color_eyre::Result<DeployOutcome> {
+        let mut raw_outputs = Vec::new();
+
+        let checkout_feature = git_checkout_captured(&args.from, &self.path)?;
+        raw_outputs.push(GitStepOutput::new("切换功能分支", &checkout_feature));
+        ensure_git_success(
+            &checkout_feature,
+            format!("切换功能分支 {} 失败", args.from),
+        )?;
+
         fetch_branches([&args.to], Option::<&str>::None, &self.path)?;
+        let target_sync = TargetSyncStatus::Updated;
+        raw_outputs.push(empty_step_output("同步目标分支"));
+
         let mut skip_reason = vec![];
         let count = merge_base_count(&args.from, &args.to, &self.path)?;
         if count == 0 && !prod {
@@ -57,17 +72,42 @@ impl Module {
             skip_reason.push(format!("{} 已经是 {} 的祖先\n", args.from, args.to));
         }
         if !is_ancestor || (!prod && (count > 0)) {
-            checkout(&args.to, &self.path)?;
+            let checkout_target = git_checkout_captured(&args.to, &self.path)?;
+            raw_outputs.push(GitStepOutput::new("切换目标分支", &checkout_target));
+            ensure_git_success(&checkout_target, format!("切换目标分支 {} 失败", args.to))?;
+
             if let Err(e) = merge(&args.from, &self.path) {
+                let mut merge_summary = MergeSummary::default();
+                raw_outputs.push(empty_step_output("合并功能分支"));
                 return if merge_conflict(&self.path)? {
-                    Ok(CommandStatus::Interrupted(InterruptedReason::MergeConflict))
+                    merge_summary.conflict_files = unmerged_files(&self.path).unwrap_or_default();
+                    Ok(DeployOutcome {
+                        status: CommandStatus::Interrupted(InterruptedReason::MergeConflict),
+                        target_sync,
+                        merge_summary,
+                        raw_outputs,
+                    })
                 } else {
-                    Err(e)
+                    Err(e.wrap_err(format!("合并功能分支 {} 失败", args.from)))
                 };
             }
-            Ok(CommandStatus::Success)
+            let merge_stat = last_commit_stat_captured(&self.path)?;
+            let merge_summary = MergeSummary::from_git_output(&merge_stat.combined_output());
+            raw_outputs.push(GitStepOutput::new("合并结果摘要", &merge_stat));
+
+            Ok(DeployOutcome {
+                status: CommandStatus::Success,
+                target_sync,
+                merge_summary,
+                raw_outputs,
+            })
         } else {
-            Ok(CommandStatus::Skipped(skip_reason))
+            Ok(DeployOutcome {
+                status: CommandStatus::Skipped(skip_reason),
+                target_sync,
+                merge_summary: MergeSummary::default(),
+                raw_outputs,
+            })
         }
     }
 
@@ -76,21 +116,51 @@ impl Module {
         T: AsRef<str>,
         I: IntoIterator<Item = T>,
     {
-        print_section(&self.name, 5, Some(40));
-        let need_fetch_branches = need_fetch_branches.into_iter().collect::<Vec<_>>();
+        self.fetch_for_report(need_fetch_branches)?;
+        Ok(CommandStatus::Success)
+    }
+
+    pub fn fetch_for_report<I, T>(
+        &mut self,
+        need_fetch_branches: I,
+    ) -> color_eyre::Result<FetchOutcome>
+    where
+        T: AsRef<str>,
+        I: IntoIterator<Item = T>,
+    {
+        let need_fetch_branches = need_fetch_branches
+            .into_iter()
+            .map(|b| b.as_ref().to_string())
+            .collect::<Vec<_>>();
         let current_branch = active_branch(&self.path)?;
+        let mut raw_outputs = Vec::new();
+        let mut pulled_branch = None;
         if need_fetch_branches
             .iter()
-            .any(|b| b.as_ref() == current_branch)
+            .any(|b| b.as_str() == current_branch)
         {
-            pull(&self.path)?;
+            pull(&self.path).wrap_err_with(|| format!("拉取当前分支 {} 失败", current_branch))?;
+            raw_outputs.push(empty_step_output("拉取当前分支"));
+            pulled_branch = Some(current_branch.clone());
         }
         let batch_branches = need_fetch_branches
             .iter()
-            .filter(|b| b.as_ref() != current_branch.as_str())
+            .filter(|b| b.as_str() != current_branch.as_str())
+            .cloned()
             .collect::<Vec<_>>();
-        fetch_branches(batch_branches, Option::<&str>::None, &self.path)?;
-        Ok(CommandStatus::Success)
+        fetch_branches(
+            batch_branches.iter().map(String::as_str),
+            Option::<&str>::None,
+            &self.path,
+        )
+        .wrap_err("同步远端分支失败")?;
+        raw_outputs.push(empty_step_output("同步远端分支"));
+        Ok(FetchOutcome {
+            current_branch,
+            pulled_branch,
+            fetched_branches: batch_branches,
+            raw_outputs,
+        })
     }
 
     pub fn squash(
@@ -99,8 +169,11 @@ impl Module {
         feature: impl AsRef<str>,
         max_lines: Option<usize>,
     ) -> color_eyre::Result<CommandStatus> {
-        print_section(&self.name, 5, Some(40));
-        self.checkout(&feature)?;
+        let checkout_output = git_checkout_captured(&feature, &self.path)?;
+        ensure_git_success(
+            &checkout_output,
+            format!("切换功能分支 {} 失败", feature.as_ref()),
+        )?;
         let target = merge_base(&feature, &main, &self.path)?;
         let count = rev_list_count(&target, &feature, &self.path)?;
         let point = if count <= 1 {
@@ -122,15 +195,14 @@ impl Module {
         } else {
             Some(target)
         };
-        if let Err(e) = delete_branch("temp", &self.path) {
-            eprintln!("删除临时分支失败: {}", e);
-        }
+        let _ = delete_branch_captured("temp", &self.path);
         let Some(point) = point else {
             return Ok(CommandStatus::Skipped(vec![
                 "没有需要 squash 的提交".to_string(),
             ]));
         };
-        new_branch("temp", Some(&feature), &self.path)?;
+        let new_branch_output = new_branch_captured("temp", Some(&feature), &self.path)?;
+        ensure_git_success(&new_branch_output, "创建临时分支 temp 失败")?;
         if let Err(e) = interactive_rebase(point, "temp", &self.path) {
             return if check_rebase_conflict(&self.path)? {
                 Ok(CommandStatus::Interrupted(
@@ -148,7 +220,11 @@ impl Module {
         source: impl AsRef<str>,
         target_dir: impl AsRef<Path>,
     ) -> color_eyre::Result<()> {
-        self.checkout(&source)?;
+        let checkout_output = git_checkout_captured(&source, &self.path)?;
+        ensure_git_success(
+            &checkout_output,
+            format!("切换分支 {} 失败", source.as_ref()),
+        )?;
         let target_dir = target_dir.as_ref().join(&self.name);
         if !target_dir.exists() {
             std::fs::create_dir_all(&target_dir)?;
@@ -167,8 +243,40 @@ impl Module {
         T: AsRef<str>,
         I: IntoIterator<Item = T>,
     {
-        print_section(&self.name, 5, Some(40));
+        let outcome = self.rename_branch_for_report(branches, prefix, replacement)?;
+        for renamed in outcome.renamed {
+            println!(
+                "{}",
+                format!("分支 [{}] 重命名成功", renamed.blue()).green()
+            );
+        }
+        for skipped in outcome.skipped {
+            println!("跳过重命名分支 [{}]", skipped.blue());
+        }
+        for failure in outcome.failures {
+            eprintln!("{}", failure.red());
+        }
+        Ok(CommandStatus::Success)
+    }
+
+    pub fn rename_branch_for_report<I, T>(
+        &self,
+        branches: I,
+        prefix: impl AsRef<str>,
+        replacement: impl AsRef<str>,
+    ) -> color_eyre::Result<RenameOutcome>
+    where
+        T: AsRef<str>,
+        I: IntoIterator<Item = T>,
+    {
+        let branches = branches
+            .into_iter()
+            .map(|b| b.as_ref().to_string())
+            .collect::<Vec<_>>();
+        let prefix = prefix.as_ref().to_string();
+        let replacement = replacement.as_ref().to_string();
         let mut batch = false;
+        let mut outcome = RenameOutcome::default();
         for branch in branches {
             if !batch {
                 batch = Confirm::new("是否批量重命名分支？")
@@ -182,47 +290,50 @@ impl Module {
                         .with_default(true)
                         .prompt()?;
                 if confirm {
-                    if let Err(e) =
-                        delete_remote_branch(Option::<&str>::None, &upstream, &self.path)
-                    {
-                        eprintln!("删除远程分支 {} 失败: {}", upstream, e);
+                    match delete_remote_branch(Option::<&str>::None, &upstream, &self.path) {
+                        Ok(()) => {
+                            outcome.raw_outputs.push(empty_step_output("删除远程分支"));
+                            outcome.remote_deleted.push(upstream);
+                        }
+                        Err(e) => {
+                            outcome
+                                .failures
+                                .push(format!("删除远程分支 {} 失败: {}", upstream, e));
+                        }
                     }
                 }
             }
-            let new_branch = branch
-                .as_ref()
-                .replace(prefix.as_ref(), replacement.as_ref());
+            let new_branch = branch.replace(&prefix, &replacement);
             let confirm = batch
                 || Confirm::new(&format!(
                     "是否将分支 [{}] 重命名为 [{}] ?",
-                    branch.as_ref().blue(),
-                    new_branch.blue()
+                    branch.as_str().blue(),
+                    new_branch.as_str().blue()
                 ))
                 .with_default(true)
                 .prompt()?;
             if confirm {
-                if let Err(e) = rename_branch(&branch, &new_branch, &self.path) {
-                    eprintln!(
-                        "{}",
-                        format!("重命名分支 {} 失败: {}", branch.as_ref(), e).red()
-                    );
+                let output = rename_branch_captured(&branch, &new_branch, &self.path)?;
+                outcome
+                    .raw_outputs
+                    .push(GitStepOutput::new("重命名分支", &output));
+                if output.success() {
+                    outcome
+                        .renamed
+                        .push(format!("{} -> {}", branch, new_branch));
                 } else {
-                    println!(
-                        "{}",
-                        format!(
-                            "分支 [{}] 重命名为 [{}] 成功",
-                            branch.as_ref().blue(),
-                            new_branch.blue()
-                        )
-                        .green()
-                    );
+                    outcome.failures.push(format!(
+                        "重命名分支 {} 失败: {}",
+                        branch,
+                        output.combined_output()
+                    ));
                 }
             } else {
-                println!("跳过重命名分支 [{}]", branch.as_ref().blue());
+                outcome.skipped.push(branch);
             }
         }
 
-        Ok(CommandStatus::Success)
+        Ok(outcome)
     }
 
     pub fn list_branches(&self) -> color_eyre::Result<Vec<String>> {
@@ -237,8 +348,17 @@ impl Module {
     }
 
     pub fn checkout(&self, branch: impl AsRef<str>) -> color_eyre::Result<CommandStatus> {
-        checkout(branch.as_ref(), &self.path)?;
+        self.checkout_for_report(branch)?;
         Ok(CommandStatus::Success)
+    }
+
+    pub fn checkout_for_report(
+        &self,
+        branch: impl AsRef<str>,
+    ) -> color_eyre::Result<GitStepOutput> {
+        let output = git_checkout_captured(branch.as_ref(), &self.path)?;
+        ensure_git_success(&output, format!("切换分支 {} 失败", branch.as_ref()))?;
+        Ok(GitStepOutput::new("切换分支", &output))
     }
 
     pub fn push_branch(&self, branch: impl AsRef<str>) -> color_eyre::Result<CommandStatus> {
@@ -246,8 +366,26 @@ impl Module {
         Ok(CommandStatus::Success)
     }
 
+    pub fn push_branch_for_deploy(
+        &self,
+        branch: impl AsRef<str>,
+    ) -> color_eyre::Result<GitStepOutput> {
+        push_branch(Option::<&str>::None, branch.as_ref(), &self.path)
+            .wrap_err_with(|| format!("推送目标分支 {} 失败", branch.as_ref()))?;
+        Ok(empty_step_output("推送目标分支"))
+    }
+
+    pub fn checkout_for_deploy(
+        &self,
+        branch: impl AsRef<str>,
+    ) -> color_eyre::Result<GitStepOutput> {
+        let output = git_checkout_captured(branch.as_ref(), &self.path)?;
+        ensure_git_success(&output, format!("恢复分支 {} 失败", branch.as_ref()))?;
+        Ok(GitStepOutput::new("恢复工作分支", &output))
+    }
+
     pub fn wait_resolve(&self) -> color_eyre::Result<bool> {
-        Ok(Confirm::new("是否继续合并？")
+        Ok(Confirm::new("是否已解决冲突并继续合并？")
             .with_default(true)
             .with_help_message("请手动解决冲突后继续")
             .prompt()?)
@@ -261,11 +399,45 @@ impl Module {
         Ok(CommandStatus::Success)
     }
 
+    pub fn merge_continue_for_deploy(&self) -> color_eyre::Result<GitStepOutput> {
+        merge_continue(&self.path).wrap_err("继续合并失败")?;
+        let output = last_commit_stat_captured(&self.path)?;
+        Ok(GitStepOutput::new("继续合并结果摘要", &output))
+    }
+
     pub fn rebase_continue(&self) -> color_eyre::Result<CommandStatus> {
         print_section(&self.name, 5, Some(40));
         if self.wait_resolve()? {
             rebase_continue(&self.path)?;
         }
         Ok(CommandStatus::Success)
+    }
+}
+
+fn ensure_git_success(
+    output: &GitCommandOutput,
+    context: impl AsRef<str>,
+) -> color_eyre::Result<()> {
+    if output.success() {
+        Ok(())
+    } else {
+        Err(git_failure(context, output))
+    }
+}
+
+fn git_failure(context: impl AsRef<str>, output: &GitCommandOutput) -> color_eyre::Report {
+    let detail = output.combined_output();
+    if detail.trim().is_empty() {
+        eyre!("{}", context.as_ref())
+    } else {
+        eyre!("{}\n{}", context.as_ref(), detail)
+    }
+}
+
+fn empty_step_output(title: impl Into<String>) -> GitStepOutput {
+    GitStepOutput {
+        title: title.into(),
+        stdout: String::new(),
+        stderr: String::new(),
     }
 }
