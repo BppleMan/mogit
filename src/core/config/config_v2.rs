@@ -59,7 +59,7 @@ impl Config for ConfigV2 {
         let config_path = cwd.join(Self::file_name());
         if config_path.exists() {
             return Err(eyre!(
-                "Config file '{}' already exists in '{}'",
+                "配置文件 '{}' 已存在于 '{}'",
                 Self::file_name(),
                 cwd.display()
             ));
@@ -81,7 +81,7 @@ impl Config for ConfigV2 {
             need_fetch_branches,
             ..Default::default()
         });
-        println!("Config: {:#?}", config);
+        println!("配置: {:#?}", config);
 
         Ok(config)
     }

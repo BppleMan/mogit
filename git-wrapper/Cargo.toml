@@ -6,3 +6,6 @@ authors.workspace = true
 
 [dependencies]
 color-eyre.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
