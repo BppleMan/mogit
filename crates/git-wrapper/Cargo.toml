@@ -1,0 +1,16 @@
+[package]
+name = "git-wrapper"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+test-utils = []
+
+[dependencies]
+serde = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

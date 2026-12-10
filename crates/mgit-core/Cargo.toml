@@ -1,0 +1,16 @@
+[package]
+name = "mgit-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+git-wrapper = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+mock-repo.workspace = true
+tempfile.workspace = true

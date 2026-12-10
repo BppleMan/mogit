@@ -1,0 +1,10 @@
+[package]
+name = "mock-repo"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+git-wrapper.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "mgit-tui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+console.workspace = true
+git-wrapper.workspace = true
+indicatif.workspace = true
+inquire.workspace = true
+mgit-core.workspace = true
+thiserror.workspace = true
