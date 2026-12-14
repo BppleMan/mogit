@@ -78,7 +78,7 @@ flowchart TB
 5. **补齐 3 个极简通用原语，顺畅承接部署 Skill**
    - **`status`**：并发只读全景（分支、脏状态、分叉、未完成操作、可选目标对比预演）。
    - **`commit`**：接收显式文件清单的多仓安全提交（禁盲目 `add -A`）。
-   - **`push` + 阶段停顿（`--no-push` / `resume` / `abort`）**：允许上层在合并后、推送前自然插入任意动作（如部署 Skill 自行处理业务 SQL）。
+   - **`push` + 阶段停顿（纯本地 `merge` / `resume` / `abort`）**：允许上层在合并后、推送前自然插入任意动作（如部署 Skill 自行处理业务 SQL）。
 
 ---
 
@@ -96,7 +96,7 @@ flowchart TB
 ### 场景 B：AI Agent 通过精简后的部署 Skill 发版
 1. `mgit status --fetch --json`：1 次并发拿齐全部子仓状态、脏文件与分叉，替代零碎探测脚本。
 2. Agent 专注审查 diff 与生成 commit message，调 1 次 `mgit commit --files-json ... --json`。
-3. `mgit merge --from <feat> --to test --no-push --json`：秒级完成多仓合并并返回逐仓新旧 SHA 与变更文件列表；部署 Skill 自行判断是否需先跑前置 SQL，完事再调 1 次 `mgit push --json` 分层推送，并把结构化 SHA 直接交下游验证。
+3. `mgit merge --from <feat> --to test --json`：秒级完成多仓本地合并并返回逐仓新旧 SHA 与变更文件列表；部署 Skill 自行判断是否需先跑前置 SQL，完事再调 1 次 `mgit push --branch test --json` 分层推送，并把结构化 SHA 直接交下游验证。
 4. 遇未知或冲突：`mgit` 返回确定性非零退出码与结构化诊断，Agent 看得懂现场、不盲目乱动。
 
 ---

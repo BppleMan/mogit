@@ -1,5 +1,29 @@
 use std::path::PathBuf;
 
+fn format_exit_status(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("exit {code}"),
+        None => "terminated by signal".to_string(),
+    }
+}
+
+fn format_stderr_detail(stderr: &str, stdout: &str) -> String {
+    let detail = stderr.trim();
+    let fallback = stdout.trim();
+    let msg = if !detail.is_empty() {
+        detail
+    } else if !fallback.is_empty() {
+        fallback
+    } else {
+        return String::new();
+    };
+    if msg.contains('\n') {
+        format!(":\n{msg}")
+    } else {
+        format!(": {msg}")
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     #[error("git version {found} is below minimum required {required}")]
@@ -12,11 +36,13 @@ pub enum GitError {
         #[source]
         source: std::io::Error,
     },
+    #[error("git operation interrupted by signal")]
+    Interrupted,
     #[error("git command timed out after {timeout_ms}ms: `{cmd}`")]
     Timeout { cmd: String, timeout_ms: u64 },
-    #[error("authentication failed for `{cmd}`")]
+    #[error("authentication failed for `{cmd}`{}", format_stderr_detail(.stderr, ""))]
     AuthFailed { cmd: String, stderr: String },
-    #[error("network error for `{cmd}`")]
+    #[error("network error for `{cmd}`{}", format_stderr_detail(.stderr, ""))]
     NetworkError { cmd: String, stderr: String },
     #[error("ref not found `{reference}` in {}", repo.display())]
     RefNotFound { repo: PathBuf, reference: String },
@@ -36,13 +62,21 @@ pub enum GitError {
         remote: String,
         branch: String,
     },
-    #[error("CAS ref update conflict for `{reference}` in {}", repo.display())]
+    #[error(
+        "CAS ref update conflict for `{reference}` in {}{}",
+        repo.display(),
+        format_stderr_detail(.stderr, "")
+    )]
     RefUpdateConflict {
         repo: PathBuf,
         reference: String,
         stderr: String,
     },
-    #[error("git command `{cmd}` failed (exit {exit_code:?})")]
+    #[error(
+        "git command `{cmd}` failed ({}){}",
+        format_exit_status(*.exit_code),
+        format_stderr_detail(.stderr, .stdout)
+    )]
     CommandFailed {
         cmd: String,
         exit_code: Option<i32>,

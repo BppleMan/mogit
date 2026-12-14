@@ -3,8 +3,8 @@ use crate::concurrency::parallel_map;
 use crate::config::{MissingBranchPolicy, load_workspace_config, save_state_if_v5};
 use crate::lock::WorkspaceLock;
 use crate::ops::{
-    RunnerRef, collect_branch_choices, derive_overall_status, finish_report, generate_run_id,
-    workspace_summary,
+    RunnerRef, collect_branch_choices, derive_overall_status, emit_workspace_ready, finish_report,
+    generate_run_id, repo_status_clean_mgit, workspace_summary,
 };
 use crate::ports::{CoreEvent, EventSink, InteractionProvider};
 use crate::report::{ExecutionReport, Issue, IssueCode, RepoAction, RepoReport, RepoSnap};
@@ -47,6 +47,14 @@ pub fn run_switch<R: GitRunner + ?Sized>(
     } else {
         Some(WorkspaceLock::acquire(&loaded.workspace_root)?)
     };
+
+    emit_workspace_ready(
+        &selected,
+        &loaded.workspace_root,
+        loaded.config.policies.concurrency,
+        runner,
+        sink,
+    );
 
     let target_branch = match &opts.branch {
         Some(b) => {
@@ -95,7 +103,7 @@ pub fn run_switch<R: GitRunner + ?Sized>(
             }
         };
 
-        let status = match git_repo.status() {
+        let status = match repo_status_clean_mgit(&git_repo, &loaded.workspace_root) {
             Ok(st) => st,
             Err(err) => {
                 return SwitchPlan::Fail(Issue::error(IssueCode::CommandFailed, err.to_string()));
@@ -157,6 +165,41 @@ pub fn run_switch<R: GitRunner + ?Sized>(
 
         SwitchPlan::Switch(snap)
     });
+
+    let all_missing_target = !plans.is_empty()
+        && plans
+            .iter()
+            .all(|p| matches!(p, SwitchPlan::SkipMissing(_)));
+    if all_missing_target {
+        let mut reports = Vec::with_capacity(selected.len());
+        for (repo, plan) in selected.iter().zip(plans) {
+            let mut report = RepoReport::new(
+                repo.config.name.clone(),
+                repo.abs_path.clone(),
+                repo.effective_push_tier,
+                RepoAction::Blocked,
+            );
+            if let SwitchPlan::SkipMissing(snap) = plan {
+                report.before = Some(snap.clone());
+                report.after = Some(snap);
+            }
+            report.issues.push(Issue::error(
+                IssueCode::MissingSourceBranch,
+                format!("branch `{target_branch}` does not exist in any selected repository"),
+            ));
+            sink.emit(CoreEvent::RepoFinished(Box::new(report.clone())));
+            reports.push(report);
+        }
+        return Ok(finish_report(
+            "switch",
+            run_id,
+            ws_summary,
+            reports,
+            Vec::new(),
+            (crate::report::OverallStatus::Blocked, 3),
+            sink,
+        ));
+    }
 
     let has_blocker_or_failure = plans
         .iter()
@@ -270,10 +313,10 @@ pub fn run_switch<R: GitRunner + ?Sized>(
                     {
                         Ok(git_repo) => {
                             report.action = RepoAction::Switched;
-                            report.after = git_repo
-                                .status()
-                                .ok()
-                                .map(|st| RepoSnap::from_worktree_status(&st));
+                            report.after =
+                                repo_status_clean_mgit(&git_repo, &loaded.workspace_root)
+                                    .ok()
+                                    .map(|st| RepoSnap::from_worktree_status(&st));
                             report.detail = Some(format!("switched to `{target_branch}`"));
                         }
                         Err(err) => {

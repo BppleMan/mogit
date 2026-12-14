@@ -4,7 +4,7 @@ pub mod envelope;
 pub use envelope::{JsonEnvelope, JsonlEventSink, SCHEMA_VERSION};
 
 use clap::error::ErrorKind;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use dispatch::{core_error_to_exit_and_issue, execute_command, resolve_start_dir};
 use envelope::strip_ansi;
 use mgit_core::{
@@ -21,35 +21,49 @@ use std::sync::{Arc, Once};
 static COLOR_EYRE_INIT: Once = Once::new();
 
 #[derive(Debug, Parser)]
-#[command(name = "mgit", version, about = "Multi-repository Git CLI")]
+#[command(
+    name = "mgit",
+    version,
+    about = "Multi-repository Git CLI for humans and AI agents"
+)]
 pub struct Cli {
+    /// Run as if mgit was started in <CWD> instead of the current working directory
     #[arg(short = 'C', long, global = true)]
     pub cwd: Option<PathBuf>,
 
+    /// Select repositories defined by a named profile in .mgit/config.toml
     #[arg(long, global = true)]
     pub profile: Option<String>,
 
-    #[arg(long, global = true, value_delimiter = ',')]
+    /// Comma-separated list of repository names to include
+    #[arg(long, global = true)]
     pub repos: Vec<String>,
 
-    #[arg(long, global = true, value_delimiter = ',')]
+    /// Comma-separated list of repository names to exclude
+    #[arg(long, global = true)]
     pub exclude: Vec<String>,
 
+    /// Output a single machine-readable JSON envelope (schema v1) to stdout
     #[arg(long, global = true, conflicts_with = "jsonl")]
     pub json: bool,
 
+    /// Stream newline-delimited JSON events (NDJSON) to stdout
     #[arg(long, global = true, conflicts_with = "json")]
     pub jsonl: bool,
 
+    /// Disable interactive prompts and TTY cursor control
     #[arg(long, global = true)]
     pub non_interactive: bool,
 
+    /// Preview planned actions without modifying repositories or remotes
     #[arg(long, global = true)]
     pub dry_run: bool,
 
+    /// Automatically accept confirmation prompts (for example push in `deploy`)
     #[arg(short = 'y', long, global = true)]
     pub yes: bool,
 
+    /// Show raw underlying git command stdout/stderr details
     #[arg(short = 'v', long, global = true)]
     pub verbose: bool,
 
@@ -59,20 +73,33 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
+    /// Initialize .mgit/config.toml for a multi-repository workspace
     Init(InitArgs),
+    /// Show branch, dirty state, ahead/behind, and optional merge comparison across repos
     Status(StatusArgs),
+    /// Fetch remote updates across repositories (optionally fast-forwarding local branches)
     Fetch(FetchArgs),
+    /// Switch repositories to a target branch
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Selectively stage and commit an explicit per-repository file map
     Commit(CommitArgs),
-    #[command(visible_alias = "deploy")]
+    /// Merge source branch into target branch locally across repositories (never pushes)
     Merge(MergeArgs),
+    /// Merge source branch into target branch and push merged/ahead repos in push_tier order
+    Deploy(MergeArgs),
+    /// Push repositories in ascending push_tier order (defaults to each repo's current branch)
     Push(PushArgs),
+    /// Resume a paused checkpoint run after resolving merge or rebase conflicts
     Resume(RunIdArgs),
+    /// Safely abort and roll back unpushed changes from a checkpoint run
     Abort(RunIdArgs),
+    /// Batch-rename local branches by prefix across repositories
     Rename(RenameArgs),
+    /// Run a command across selected repositories
     #[command(visible_alias = "manual")]
     Exec(ExecArgs),
+    /// Manage workspace configuration files (migrate legacy config.toml to V5)
     Config(ConfigArgs),
 }
 
@@ -85,6 +112,7 @@ impl Command {
             Command::Switch(_) => "switch",
             Command::Commit(_) => "commit",
             Command::Merge(_) => "merge",
+            Command::Deploy(_) => "deploy",
             Command::Push(_) => "push",
             Command::Resume(_) => "resume",
             Command::Abort(_) => "abort",
@@ -131,119 +159,145 @@ impl From<RestoreArg> for RestorePolicy {
 
 #[derive(Debug, Clone, Args)]
 pub struct InitArgs {
+    /// Scan subdirectories for Git repositories
     #[arg(long)]
     pub scan: bool,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct StatusArgs {
+    /// Fetch from remotes before computing status
     #[arg(long)]
     pub fetch: bool,
 
+    /// Compare each repository's HEAD against <REF> with read-only merge preview
     #[arg(long)]
     pub compare: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct FetchArgs {
+    /// Remote name to fetch (defaults to each repo's configured remote)
     #[arg(long)]
     pub remote: Option<String>,
 
+    /// Fast-forward non-protected local branches after fetching
     #[arg(long)]
     pub ff_only: bool,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct SwitchArgs {
+    /// Target branch name to switch to (prompts interactively if omitted)
     pub branch: Option<String>,
 
+    /// Behavior when a repository does not have the target branch
     #[arg(long, value_enum)]
     pub missing_branch: Option<MissingBranchArg>,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct CommitArgs {
+    /// Commit message applied to all repositories with staged changes
     #[arg(short = 'm', long)]
     pub message: String,
 
+    /// Inline JSON map of `{"repo": ["path/a", "path/b"]}` specifying exact files to commit
     #[arg(long, conflicts_with = "files_file")]
     pub files_json: Option<String>,
 
+    /// Path to a JSON file containing the per-repository file map to commit
     #[arg(long, conflicts_with = "files_json")]
     pub files_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct MergeArgs {
+    /// Source branch or commit to merge from
     #[arg(long)]
     pub from: Option<String>,
 
+    /// Target branch to merge into
     #[arg(long)]
     pub to: Option<String>,
 
+    /// Named multi-step merge route defined under `[flows.<NAME>]` in config
     #[arg(long)]
     pub flow: Option<String>,
 
-    #[arg(long, conflicts_with = "push")]
-    pub no_push: bool,
-
-    #[arg(long, conflicts_with = "no_push")]
-    pub push: bool,
-
+    /// Skip fetching remotes before planning merges
     #[arg(long)]
     pub no_fetch: bool,
 
+    /// Switch only conflicted repositories into MERGE_HEAD state for IDE/manual resolution
     #[arg(long)]
     pub materialize_conflicts: bool,
 
+    /// Policy for restoring worktrees switched during worktree merges
     #[arg(long, value_enum)]
     pub restore: Option<RestoreArg>,
 
+    /// Behavior when a repository is missing the source branch
     #[arg(long, value_enum)]
     pub missing_branch: Option<MissingBranchArg>,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct PushArgs {
+    /// Specific branch to push across repositories (defaults to each repo's current branch)
     #[arg(long)]
     pub branch: Option<String>,
 
+    /// Set upstream tracking reference after pushing
     #[arg(long)]
     pub set_upstream: bool,
 
+    /// Push only repositories whose branch is ahead of its remote tracking branch
     #[arg(long, conflicts_with = "always")]
     pub only_if_ahead: bool,
 
+    /// Always invoke git push even when local and remote tracking refs match
     #[arg(long, conflicts_with = "only_if_ahead")]
     pub always: bool,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct RunIdArgs {
+    /// Specific checkpoint run ID from .mgit/runs/ (defaults to latest.json)
     #[arg(long)]
     pub run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct RenameArgs {
+    /// Branch prefix to replace
     #[arg(long)]
     pub from_prefix: Option<String>,
 
+    /// New replacement branch prefix
     #[arg(long)]
     pub to_prefix: Option<String>,
 
-    #[arg(long, value_delimiter = ',')]
+    /// Comma-separated list of branch names to rename
+    #[arg(long)]
     pub branches: Vec<String>,
 
+    /// Push renamed branch and lease-delete old remote branch after verifying no unmerged remote commits
     #[arg(long)]
     pub delete_remote: bool,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct ExecArgs {
+    /// Execute the command via `sh -c` instead of direct argv
     #[arg(long)]
     pub shell: bool,
 
+    /// Optional per-repository command timeout in seconds (default: no timeout)
+    #[arg(long)]
+    pub timeout: Option<u64>,
+
+    /// Command and arguments to run inside each repository (after `--`)
     #[arg(last = true)]
     pub cmd: Vec<String>,
 }
@@ -256,7 +310,9 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ConfigCommand {
+    /// Preview or write migration of legacy config.toml (V0-V4) to .mgit/config.toml (V5)
     Migrate {
+        /// Write .mgit/config.toml and back up legacy config.toml to config.toml.bak
         #[arg(long)]
         write: bool,
     },
@@ -273,11 +329,15 @@ pub enum CliError {
 }
 
 /// Auto-detects machine mode per `docs/spec/architecture.md` §5.2.
+/// Checks both `stdin` and `stderr` (where interactive `inquire` prompts render) so redirected
+/// background runs (`>out 2>err`) never hang in raw mode while interactive stdout pipelines
+/// (`mgit deploy ... | cat`) can still prompt on the controlling terminal.
 pub fn is_machine_mode(cli: &Cli) -> bool {
     cli.json
         || cli.jsonl
         || cli.non_interactive
         || !std::io::stdin().is_terminal()
+        || !std::io::stderr().is_terminal()
         || std::env::var_os("CI").is_some()
 }
 
@@ -287,6 +347,15 @@ struct RawArgHints {
     command: String,
     cwd: Option<PathBuf>,
     profile: Option<String>,
+}
+
+fn should_not_swallow_as_option_value(tok: &OsString) -> bool {
+    let s = tok.to_string_lossy();
+    s == "--"
+        || s == "--json"
+        || s == "--jsonl"
+        || s.starts_with("--json=")
+        || s.starts_with("--jsonl=")
 }
 
 fn inspect_raw_args(raw_args: &[OsString]) -> RawArgHints {
@@ -302,16 +371,28 @@ fn inspect_raw_args(raw_args: &[OsString]) -> RawArgHints {
         if s == "--" {
             break;
         }
-        if s == "--json" {
+        if s == "--json" || s == "--json=true" {
             json = true;
             continue;
         }
-        if s == "--jsonl" {
+        if s == "--json=false" {
+            json = false;
+            continue;
+        }
+        if s == "--jsonl" || s == "--jsonl=true" {
             jsonl = true;
             continue;
         }
+        if s == "--jsonl=false" {
+            jsonl = false;
+            continue;
+        }
         if s == "-C" || s == "--cwd" {
-            if let Some(val) = iter.next() {
+            if iter
+                .peek()
+                .is_some_and(|next| !should_not_swallow_as_option_value(next))
+                && let Some(val) = iter.next()
+            {
                 cwd = Some(PathBuf::from(val));
             }
             continue;
@@ -321,7 +402,11 @@ fn inspect_raw_args(raw_args: &[OsString]) -> RawArgHints {
             continue;
         }
         if s == "--profile" {
-            if let Some(val) = iter.next() {
+            if iter
+                .peek()
+                .is_some_and(|next| !should_not_swallow_as_option_value(next))
+                && let Some(val) = iter.next()
+            {
                 profile = Some(val.to_string_lossy().into_owned());
             }
             continue;
@@ -331,7 +416,12 @@ fn inspect_raw_args(raw_args: &[OsString]) -> RawArgHints {
             continue;
         }
         if matches!(s.as_ref(), "--repos" | "--exclude") {
-            let _ = iter.next();
+            if iter
+                .peek()
+                .is_some_and(|next| !should_not_swallow_as_option_value(next))
+            {
+                let _ = iter.next();
+            }
             continue;
         }
         if !s.starts_with('-') && command.is_none() {
@@ -357,7 +447,12 @@ fn write_json_stdout(envelope: &JsonEnvelope) {
 }
 
 pub fn run() -> ExitCode {
-    run_from_args(std::env::args_os())
+    git_wrapper::install_signal_handlers();
+    let code = run_from_args(std::env::args_os());
+    // POSIX Wait-and-Cooperative-Exit: after waiting for git and flushing cleanup output,
+    // re-raise SIGINT/SIGTERM to self so parent shells (`bash` loops/scripts) abort immediately.
+    git_wrapper::reraise_interrupt_if_needed();
+    code
 }
 
 pub fn run_from_args<I, T>(args: I) -> ExitCode
@@ -369,15 +464,34 @@ where
     let cli = match Cli::try_parse_from(&raw_args) {
         Ok(parsed) => parsed,
         Err(err) => {
+            let hints = inspect_raw_args(&raw_args);
             if matches!(
                 err.kind(),
                 ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
             ) {
-                let _ = err.print();
+                if hints.json || hints.jsonl {
+                    let clean = strip_ansi(&err.to_string());
+                    let mut out = std::io::stdout().lock();
+                    let _ = write!(out, "{clean}");
+                    let _ = out.flush();
+                } else {
+                    let _ = err.print();
+                }
                 return ExitCode::from(0);
             }
 
-            let hints = inspect_raw_args(&raw_args);
+            if err.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                && !hints.json
+                && !hints.jsonl
+            {
+                let mut cmd = Cli::command();
+                let _ = cmd.print_help();
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out);
+                let _ = out.flush();
+                return ExitCode::from(0);
+            }
+
             let clean_msg = strip_ansi(&err.to_string()).trim().to_string();
             if hints.json || hints.jsonl {
                 let root = hints.cwd.unwrap_or_else(|| {
@@ -464,6 +578,16 @@ where
     } else {
         DualZoneEventSink::new(cli.verbose)
     });
+    if let Ok(loaded) = mgit_core::load_workspace_config(&resolve_start_dir(&cli)) {
+        let max_w = loaded
+            .config
+            .repos
+            .iter()
+            .map(|r| mgit_tui::display_width(&r.name))
+            .max()
+            .unwrap_or(0);
+        sink.set_name_width(max_w);
+    }
     let interaction: Box<dyn InteractionProvider> = if machine_mode {
         Box::new(NonInteractiveProvider)
     } else {
@@ -505,9 +629,13 @@ mod tests {
         let deploy = Cli::try_parse_from(["mgit", "deploy", "--flow", "prod"])
             .expect("deploy --flow prod should parse");
         match deploy.command {
-            Command::Merge(args) => assert_eq!(args.flow.as_deref(), Some("prod")),
-            other => panic!("expected Merge command, got {other:?}"),
+            Command::Deploy(args) => assert_eq!(args.flow.as_deref(), Some("prod")),
+            other => panic!("expected Deploy command, got {other:?}"),
         }
+
+        // `merge` is pure local merge and MUST reject `--push` / `--no-push`.
+        assert!(Cli::try_parse_from(["mgit", "merge", "--push"]).is_err());
+        assert!(Cli::try_parse_from(["mgit", "merge", "--no-push"]).is_err());
 
         let checkout =
             Cli::try_parse_from(["mgit", "checkout", "main"]).expect("checkout main should parse");
@@ -535,5 +663,24 @@ mod tests {
         assert!(!hints.jsonl);
         assert_eq!(hints.command, "commit");
         assert_eq!(hints.cwd.as_deref(), Some(std::path::Path::new("/tmp/ws")));
+
+        // Missing value before `--json` must NOT swallow `--json`; `--` before `--json` must NOT enable JSON.
+        let missing_val: Vec<OsString> = ["mgit", "status", "--repos", "--json"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert!(inspect_raw_args(&missing_val).json);
+
+        let eq_true: Vec<OsString> = ["mgit", "status", "--json=true"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert!(inspect_raw_args(&eq_true).json);
+
+        let after_dd: Vec<OsString> = ["mgit", "status", "--repos", "--", "--json"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert!(!inspect_raw_args(&after_dd).json);
     }
 }

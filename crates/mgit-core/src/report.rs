@@ -13,11 +13,17 @@ pub enum OverallStatus {
     Aborted,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceSummary {
     pub root: PathBuf,
     pub config_source: String,
     pub profile: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_hint_repos: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +131,7 @@ pub enum PushStatus {
     NotRequested,
     SkippedUpToDate,
     SkippedNotMerged,
+    SkippedNoRemote,
     Pushed,
     RebasedAndPushed,
     Failed,

@@ -1,5 +1,8 @@
 use crate::CoreError;
-use crate::config::{MergeStrategy, PushNoopPolicy, RejectedPushPolicy, RestorePolicy};
+use crate::config::{
+    FlowStep, LoadedConfig, MergeStrategy, MissingBranchPolicy, PushNoopPolicy, RejectedPushPolicy,
+    RestorePolicy,
+};
 use crate::report::{
     CheckpointMeta, ExecutionReport, Issue, IssueCode, MergeMode, OverallStatus, PushStatus,
     SummaryCounts,
@@ -25,6 +28,15 @@ pub enum PlannedRepoAction {
     Fail,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoExecutionStage {
+    #[default]
+    NotStarted,
+    InProgress,
+    Completed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RepoCheckpointState {
@@ -41,29 +53,68 @@ pub enum RepoCheckpointState {
 pub struct RepoCheckpoint {
     pub name: String,
     pub path: PathBuf,
+    #[serde(default)]
+    pub rel_path: Option<PathBuf>,
     pub remote: String,
     pub push_tier: u32,
+    #[serde(default)]
+    pub target_branch: Option<String>,
     pub source_ref: Option<String>,
+    #[serde(default)]
+    pub source_oid: Option<String>,
+    #[serde(default)]
+    pub ahead_of_remote: bool,
+    #[serde(default)]
+    pub remote_target_oid: Option<String>,
+    #[serde(default)]
+    pub ahead_commits: usize,
     pub initial_branch: Option<String>,
     pub initial_oid: Option<String>,
     pub initial_dirty: bool,
     pub prev_target_oid: Option<String>,
     pub new_target_oid: Option<String>,
+    #[serde(default)]
+    pub validated_push_oid: Option<String>,
+    #[serde(default)]
+    pub rollback_target_oid: Option<String>,
+    #[serde(default)]
+    pub confirmed_push_oid: Option<String>,
+    #[serde(default)]
+    pub push_declined: bool,
     pub merge_mode: Option<MergeMode>,
     pub planned_action: PlannedRepoAction,
     pub state: RepoCheckpointState,
+    #[serde(default)]
+    pub execution_stage: RepoExecutionStage,
     pub switched_worktree: bool,
     pub push_status: PushStatus,
     pub rebased_on_push_retry: bool,
+    #[serde(default)]
+    pub paused_in_rebase: bool,
+    #[serde(default)]
+    pub rebase_onto_oid: Option<String>,
     pub merge_parents_count: Option<usize>,
     pub diff_stat: Option<DiffStat>,
     #[serde(default)]
     pub changed_files: Vec<String>,
     #[serde(default)]
     pub conflict_files: Vec<String>,
+    #[serde(default)]
+    pub original_conflict_files: Vec<String>,
     pub skip_reason: Option<IssueCode>,
     #[serde(default)]
     pub issues: Vec<Issue>,
+}
+
+impl RepoCheckpoint {
+    /// Returns this repository's persisted target branch, falling back to the workspace-level
+    /// checkpoint `target` for backward compatibility with older checkpoint files.
+    pub fn effective_target<'a>(&'a self, fallback: &'a str) -> &'a str {
+        self.target_branch
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,11 +122,23 @@ pub struct CheckpointState {
     pub run_id: String,
     pub command: String,
     pub created_at_epoch_secs: u64,
+    #[serde(default)]
+    pub workspace_root: Option<PathBuf>,
     pub status: OverallStatus,
     pub resumable: bool,
+    #[serde(default)]
+    pub zero_mutation: bool,
     pub source: String,
     pub target: String,
     pub push_intent: bool,
+    #[serde(default)]
+    pub push_confirmed: bool,
+    #[serde(default)]
+    pub set_upstream: bool,
+    #[serde(default)]
+    pub no_fetch: bool,
+    #[serde(default)]
+    pub missing_branch: Option<MissingBranchPolicy>,
     pub restore_policy: RestorePolicy,
     pub merge_strategy: MergeStrategy,
     pub no_worktree_merge: bool,
@@ -83,6 +146,14 @@ pub struct CheckpointState {
     pub push_noop: PushNoopPolicy,
     pub tier_delay_secs: u64,
     pub concurrency: usize,
+    #[serde(default)]
+    pub filter_profile: Option<String>,
+    #[serde(default)]
+    pub filter_repos: Vec<String>,
+    #[serde(default)]
+    pub filter_exclude: Vec<String>,
+    #[serde(default)]
+    pub remaining_steps: Vec<FlowStep>,
     #[serde(default)]
     pub repos: Vec<RepoCheckpoint>,
 }
@@ -109,6 +180,45 @@ pub fn checkpoint_relative_path(run_id: &str) -> PathBuf {
     PathBuf::from(".mgit")
         .join("runs")
         .join(format!("{run_id}.json"))
+}
+
+/// Resolves a checkpoint repository's path relative to the current workspace root so copying a
+/// workspace directory (even if a repository entry is later removed from `.mgit/config.toml`)
+/// never causes `abort`/`resume` to touch repositories in the original workspace directory.
+pub fn resolve_checkpoint_repo_path(
+    loaded: &LoadedConfig,
+    cp_workspace_root: Option<&Path>,
+    repo_cp: &RepoCheckpoint,
+) -> PathBuf {
+    if let Some(cfg) = loaded.config.repos.iter().find(|r| r.name == repo_cp.name) {
+        if cfg.path.is_relative() {
+            return loaded.workspace_root.join(&cfg.path);
+        }
+        if let Some(old_root) = cp_workspace_root
+            && let Ok(rel) = cfg.path.strip_prefix(old_root)
+        {
+            return loaded.workspace_root.join(rel);
+        }
+        return cfg.path.clone();
+    }
+    if let Some(rel) = repo_cp.rel_path.as_deref()
+        && rel.is_relative()
+    {
+        return loaded.workspace_root.join(rel);
+    }
+    if let Some(old_root) = cp_workspace_root
+        && let Ok(rel) = repo_cp.path.strip_prefix(old_root)
+    {
+        return loaded.workspace_root.join(rel);
+    }
+    if !repo_cp.path.starts_with(&loaded.workspace_root) {
+        let leaf = repo_cp
+            .path
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new(&repo_cp.name));
+        return loaded.workspace_root.join(leaf);
+    }
+    repo_cp.path.clone()
 }
 
 fn validate_run_id(run_id: &str) -> Result<(), CoreError> {
@@ -162,6 +272,16 @@ pub fn save_checkpoint(
     workspace_root: &Path,
     state: &CheckpointState,
 ) -> Result<PathBuf, CoreError> {
+    save_checkpoint_with_latest(workspace_root, state, true)
+}
+
+/// Atomically persists `state` to `<workspace_root>/.mgit/runs/<run_id>.json`, optionally
+/// updating `<workspace_root>/.mgit/runs/latest.json` when `update_latest` is `true`.
+pub fn save_checkpoint_with_latest(
+    workspace_root: &Path,
+    state: &CheckpointState,
+    update_latest: bool,
+) -> Result<PathBuf, CoreError> {
     validate_run_id(&state.run_id)?;
 
     let runs_dir = workspace_root.join(".mgit").join("runs");
@@ -176,7 +296,9 @@ pub fn save_checkpoint(
     })?;
 
     write_bytes_atomic(&run_path, &serialized)?;
-    write_bytes_atomic(&latest_path, &serialized)?;
+    if update_latest {
+        write_bytes_atomic(&latest_path, &serialized)?;
+    }
 
     Ok(run_path)
 }
@@ -280,15 +402,21 @@ mod tests {
             run_id: run_id.to_string(),
             command: "merge".to_string(),
             created_at_epoch_secs: 1_700_000_000,
+            workspace_root: Some(PathBuf::from("/ws")),
             status: if resumable {
                 OverallStatus::PausedForIntervention
             } else {
                 OverallStatus::Succeeded
             },
             resumable,
+            zero_mutation: false,
             source: "master".to_string(),
             target: "prod".to_string(),
             push_intent: true,
+            push_confirmed: true,
+            set_upstream: false,
+            no_fetch: false,
+            missing_branch: None,
             restore_policy: RestorePolicy::Original,
             merge_strategy: MergeStrategy::NoFf,
             no_worktree_merge: true,
@@ -296,27 +424,45 @@ mod tests {
             push_noop: PushNoopPolicy::OnlyIfAhead,
             tier_delay_secs: 0,
             concurrency: 4,
+            filter_profile: None,
+            filter_repos: Vec::new(),
+            filter_exclude: Vec::new(),
+            remaining_steps: Vec::new(),
             repos: vec![RepoCheckpoint {
                 name: "core".to_string(),
                 path: PathBuf::from("/ws/core"),
+                rel_path: Some(PathBuf::from("core")),
                 remote: "origin".to_string(),
                 push_tier: 0,
+                target_branch: Some("prod".to_string()),
                 source_ref: Some("refs/heads/master".to_string()),
+                source_oid: Some("1111111111111111111111111111111111111111".to_string()),
+                ahead_of_remote: false,
+                remote_target_oid: None,
+                ahead_commits: 0,
                 initial_branch: Some("feature/x".to_string()),
                 initial_oid: Some("1111111111111111111111111111111111111111".to_string()),
                 initial_dirty: true,
                 prev_target_oid: Some("2222222222222222222222222222222222222222".to_string()),
                 new_target_oid: None,
+                validated_push_oid: None,
+                rollback_target_oid: None,
+                confirmed_push_oid: None,
+                push_declined: false,
                 merge_mode: Some(MergeMode::NoWorktree),
                 planned_action: PlannedRepoAction::MergeNoWorktree,
                 state: RepoCheckpointState::Pending,
+                execution_stage: RepoExecutionStage::NotStarted,
                 switched_worktree: false,
                 push_status: PushStatus::NotRequested,
                 rebased_on_push_retry: false,
+                paused_in_rebase: false,
+                rebase_onto_oid: None,
                 merge_parents_count: None,
                 diff_stat: None,
                 changed_files: Vec::new(),
                 conflict_files: Vec::new(),
+                original_conflict_files: Vec::new(),
                 skip_reason: None,
                 issues: Vec::new(),
             }],
@@ -372,6 +518,9 @@ mod tests {
                 root: dir.path().to_path_buf(),
                 config_source: ".mgit/config.toml".to_string(),
                 profile: "default".to_string(),
+                repos: Vec::new(),
+                exclude: Vec::new(),
+                push_hint_repos: None,
             },
             summary: SummaryCounts {
                 total: 2,

@@ -18,9 +18,15 @@ use std::path::PathBuf;
 pub fn core_error_to_exit_and_issue(err: &CoreError) -> (u8, Issue) {
     let message = strip_ansi(&err.to_string());
     match err {
-        CoreError::WorkspaceLocked { .. } => (5, Issue::error(IssueCode::WorkspaceLocked, message)),
+        CoreError::WorkspaceLocked { .. } | CoreError::RunPaused { .. } => {
+            (5, Issue::error(IssueCode::WorkspaceLocked, message))
+        }
         CoreError::Interaction(InteractionError::NonInteractiveRequired { .. }) => {
             (4, Issue::error(IssueCode::NonInteractiveRequired, message))
+        }
+        CoreError::Interaction(InteractionError::Interrupted)
+        | CoreError::Git(git_wrapper::GitError::Interrupted) => {
+            (130, Issue::error(IssueCode::CommandFailed, message))
         }
         CoreError::Interaction(InteractionError::Cancelled)
         | CoreError::Interaction(InteractionError::Failed(_)) => {
@@ -149,10 +155,26 @@ pub fn execute_command(
             run_commit(&start_dir, &opts, &runner, sink)
         }
         Command::Merge(args) => {
-            let push = if args.push {
+            let opts = MergeRunOptions {
+                filter,
+                from: args.from.clone(),
+                to: args.to.clone(),
+                flow: args.flow.clone(),
+                push: Some(false),
+                command_name: Some("merge".to_string()),
+                no_fetch: args.no_fetch,
+                dry_run: cli.dry_run,
+                yes: cli.yes,
+                materialize_conflicts: args.materialize_conflicts,
+                restore: args.restore.map(Into::into),
+                missing_branch: args.missing_branch.map(Into::into),
+                non_interactive: machine_mode,
+            };
+            run_merge(&start_dir, &opts, &runner, sink, interaction)
+        }
+        Command::Deploy(args) => {
+            let push = if cli.yes || machine_mode {
                 Some(true)
-            } else if args.no_push {
-                Some(false)
             } else {
                 None
             };
@@ -162,6 +184,7 @@ pub fn execute_command(
                 to: args.to.clone(),
                 flow: args.flow.clone(),
                 push,
+                command_name: Some("deploy".to_string()),
                 no_fetch: args.no_fetch,
                 dry_run: cli.dry_run,
                 yes: cli.yes,
@@ -191,13 +214,19 @@ pub fn execute_command(
         }
         Command::Resume(args) => {
             let opts = ResumeOptions {
+                filter,
                 run_id: args.run_id.clone(),
+                dry_run: cli.dry_run,
+                yes: cli.yes,
+                non_interactive: machine_mode,
             };
-            run_resume(&start_dir, &opts, &runner, sink)
+            run_resume(&start_dir, &opts, &runner, sink, interaction)
         }
         Command::Abort(args) => {
             let opts = AbortOptions {
+                filter,
                 run_id: args.run_id.clone(),
+                dry_run: cli.dry_run,
             };
             run_abort(&start_dir, &opts, &runner, sink)
         }
@@ -217,6 +246,7 @@ pub fn execute_command(
                 filter,
                 shell: args.shell,
                 cmd: args.cmd.clone(),
+                timeout_secs: args.timeout,
                 dry_run: cli.dry_run,
             };
             run_exec(&start_dir, &opts, sink)

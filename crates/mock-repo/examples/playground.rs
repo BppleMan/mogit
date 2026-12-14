@@ -1,5 +1,6 @@
 use mock_repo::{MockRepoError, MockWorkspace};
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,23 @@ fn main() -> Result<(), MockRepoError> {
     Ok(())
 }
 
+const PLAYGROUND_MARKER: &str = ".mgit-playground";
+const PLAYGROUND_MARKER_V1: &str = "mgit-playground-v1\n";
+const PLAYGROUND_MARKER_LEGACY: &str = "mgit playground workspace\n";
+
+fn has_valid_playground_marker(path: &Path) -> Result<bool, MockRepoError> {
+    let marker = path.join(PLAYGROUND_MARKER);
+    match fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.file_type().is_file() => {
+            let content = fs::read_to_string(&marker)?;
+            Ok(content == PLAYGROUND_MARKER_V1 || content == PLAYGROUND_MARKER_LEGACY)
+        }
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
 fn validate_target_dir(path: &Path) -> Result<(), MockRepoError> {
     if path == Path::new("/") || path.as_os_str().is_empty() {
         return Err(MockRepoError::InvalidFixture(
@@ -33,20 +51,92 @@ fn validate_target_dir(path: &Path) -> Result<(), MockRepoError> {
     }
     if let Ok(cwd) = env::current_dir()
         && let (Ok(c_cwd), Ok(c_path)) = (fs::canonicalize(&cwd), fs::canonicalize(path))
-        && c_cwd == c_path
+        && (c_cwd == c_path || c_cwd.starts_with(&c_path))
     {
         return Err(MockRepoError::InvalidFixture(
-            "refusing to use current repository directory as playground root".to_string(),
+            "refusing to use current repository directory or its ancestor as playground root"
+                .to_string(),
         ));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_dir() => {
+            return Err(MockRepoError::InvalidFixture(format!(
+                "refusing to reset `{}`: target path is not a real directory",
+                path.display()
+            )));
+        }
+        Ok(_) => {
+            let mut entries = Vec::new();
+            for entry in fs::read_dir(path)? {
+                entries.push(entry?);
+            }
+            if entries.is_empty() {
+                return Ok(());
+            }
+            if !has_valid_playground_marker(path)? {
+                return Err(MockRepoError::InvalidFixture(format!(
+                    "refusing to reset non-empty directory `{}` without a valid `{PLAYGROUND_MARKER}` ownership marker",
+                    path.display()
+                )));
+            }
+            for entry in entries {
+                let name = entry.file_name();
+                let ft = entry.file_type()?;
+                if name == OsStr::new(PLAYGROUND_MARKER) {
+                    if !ft.is_file() {
+                        return Err(MockRepoError::InvalidFixture(format!(
+                            "refusing to reset `{}`: `{PLAYGROUND_MARKER}` is not a regular file",
+                            path.display()
+                        )));
+                    }
+                } else if name == OsStr::new("workspace") || name == OsStr::new("remotes") {
+                    if !ft.is_dir() {
+                        return Err(MockRepoError::InvalidFixture(format!(
+                            "refusing to reset `{}`: `{}` is not a real directory",
+                            path.display(),
+                            name.to_string_lossy()
+                        )));
+                    }
+                } else {
+                    return Err(MockRepoError::InvalidFixture(format!(
+                        "refusing to reset `{}`: directory contains unrelated entry `{}`; use an empty directory or dedicated playground path",
+                        path.display(),
+                        name.to_string_lossy()
+                    )));
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
     Ok(())
 }
 
+fn remove_playground_subdir(path: &Path) -> Result<(), MockRepoError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_dir() {
+                fs::remove_dir_all(path)?;
+                Ok(())
+            } else {
+                Err(MockRepoError::InvalidFixture(format!(
+                    "refusing to remove non-directory `{}`",
+                    path.display()
+                )))
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
 fn reset_dir(path: &Path) -> Result<(), MockRepoError> {
     if path.exists() {
-        fs::remove_dir_all(path)?;
+        remove_playground_subdir(&path.join("workspace"))?;
+        remove_playground_subdir(&path.join("remotes"))?;
     }
     fs::create_dir_all(path)?;
+    fs::write(path.join(PLAYGROUND_MARKER), PLAYGROUND_MARKER_V1)?;
     Ok(())
 }
 
@@ -154,6 +244,15 @@ last_profile = "default"
         "feat(core): add oauth2 login",
     )?;
     core.push_set_upstream("origin", "feature/auth")?;
+    core.checkout("master")?;
+    core.checkout_new_branch("feature/conflict-demo")?;
+    core.commit_file(
+        "src/rate_limit.rs",
+        "pub fn allow_request() -> bool { true }\n",
+        "feat(core): add rate limiter",
+    )?;
+    core.push_set_upstream("origin", "feature/conflict-demo")?;
+    core.checkout("feature/auth")?;
     ws.advance_remote_branch(
         "core",
         "test",
@@ -216,6 +315,14 @@ last_profile = "default"
         "feat(gateway): expose /oauth callback",
     )?;
     gateway.push_set_upstream("origin", "feature/auth")?;
+    gateway.checkout("master")?;
+    gateway.checkout_new_branch("feature/conflict-demo")?;
+    gateway.commit_file(
+        "src/throttle.rs",
+        "pub fn throttle_ip() {}\n",
+        "feat(gateway): add IP throttle",
+    )?;
+    gateway.push_set_upstream("origin", "feature/conflict-demo")?;
     gateway.checkout("test")?;
 
     // 4. admin (tier 1):

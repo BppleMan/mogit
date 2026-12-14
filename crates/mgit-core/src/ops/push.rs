@@ -1,7 +1,7 @@
 use crate::CoreError;
 use crate::checkpoint::{
-    CheckpointState, PlannedRepoAction, RepoCheckpoint, RepoCheckpointState, append_history,
-    checkpoint_relative_path, current_epoch_secs, has_active_resumable_run,
+    CheckpointState, PlannedRepoAction, RepoCheckpoint, RepoCheckpointState, RepoExecutionStage,
+    append_history, checkpoint_relative_path, current_epoch_secs, has_active_resumable_run,
     load_latest_checkpoint_if_exists, save_checkpoint,
 };
 use crate::concurrency::parallel_map;
@@ -10,8 +10,8 @@ use crate::config::{
 };
 use crate::lock::WorkspaceLock;
 use crate::ops::{
-    RunnerRef, derive_overall_status, finish_report, generate_run_id, raw_from_git_output,
-    workspace_summary,
+    RunnerRef, derive_overall_status, emit_workspace_ready, finish_report, generate_run_id,
+    raw_from_git_error, raw_from_git_output, repo_status_clean_mgit, workspace_summary,
 };
 use crate::ports::{CoreEvent, EventSink};
 use crate::report::{
@@ -19,8 +19,10 @@ use crate::report::{
     RepoAction, RepoReport, RepoSnap, SummaryCounts,
 };
 use crate::topology::{RepoFilter, select_repos};
-use git_wrapper::{GitError, GitRepo, GitRunner, PushOpts, RefRelation};
-use std::collections::BTreeMap;
+use git_wrapper::{
+    GitError, GitRepo, GitRunner, InProgressOp, PushOpts, RefRelation, is_interrupted,
+};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -48,6 +50,7 @@ pub(crate) struct TieredPushParams {
 pub(crate) struct TieredPushOutcome {
     pub paused_for_conflict: bool,
     pub had_failure: bool,
+    pub interrupted: bool,
     pub raw_outputs_by_index: BTreeMap<usize, Vec<RawCommandOutput>>,
 }
 
@@ -58,6 +61,36 @@ struct SinglePushResult {
     pushed_this_step: bool,
     paused_conflict: bool,
     failed: bool,
+    interrupted: bool,
+}
+
+fn board_report_after_push(cp: &RepoCheckpoint, branch: &str) -> RepoReport {
+    let action = match cp.state {
+        RepoCheckpointState::Merged => RepoAction::Merged,
+        RepoCheckpointState::PausedConflict => RepoAction::PausedConflict,
+        RepoCheckpointState::Failed => RepoAction::Failed,
+        RepoCheckpointState::Blocked => RepoAction::Blocked,
+        RepoCheckpointState::Skipped => match cp.push_status {
+            PushStatus::Pushed | PushStatus::RebasedAndPushed => RepoAction::Pushed,
+            PushStatus::Failed => RepoAction::Failed,
+            _ => RepoAction::Skipped,
+        },
+        RepoCheckpointState::Pending | RepoCheckpointState::Aborted => RepoAction::Skipped,
+    };
+    let mut r = RepoReport::new(cp.name.clone(), cp.path.clone(), cp.push_tier, action);
+    r.merge_mode = cp.merge_mode;
+    r.push_status = cp.push_status;
+    r.prev_target_oid = cp.prev_target_oid.clone();
+    r.new_target_oid = cp.new_target_oid.clone();
+    r.diff_stat = cp.diff_stat;
+    r.changed_files = cp.changed_files.clone();
+    r.conflict_files = cp.conflict_files.clone();
+    r.issues = cp.issues.clone();
+    r.detail = match cp.push_status {
+        PushStatus::Pushed | PushStatus::RebasedAndPushed => Some(branch.to_string()),
+        _ => None,
+    };
+    r
 }
 
 /// Shared ordered-tier push engine used by `merge`, `resume`, and standalone `push`.
@@ -65,10 +98,12 @@ struct SinglePushResult {
 /// Groups `eligible_indices` by `push_tier` ascending, pushes repos within each tier
 /// concurrently via `parallel_map`, handles `RejectedPushPolicy::RebaseMergesOnce`,
 /// and halts higher tiers if a lower tier hits conflict or failure.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_tiered_push<R: GitRunner + ?Sized>(
     repos: &mut [RepoCheckpoint],
     target_branches: &[String],
     eligible_indices: &[usize],
+    workspace_root: &Path,
     params: TieredPushParams,
     runner: &R,
     sink: &dyn EventSink,
@@ -82,13 +117,26 @@ pub(crate) fn execute_tiered_push<R: GitRunner + ?Sized>(
     let tier_list: Vec<(u32, Vec<usize>)> = tiers.into_iter().collect();
 
     for (tier_pos, (_tier, indices)) in tier_list.iter().enumerate() {
+        if is_interrupted() {
+            outcome.interrupted = true;
+            break;
+        }
+
         let items: Vec<(usize, RepoCheckpoint, String)> = indices
             .iter()
             .map(|&idx| (idx, repos[idx].clone(), target_branches[idx].clone()))
             .collect();
 
         let results = parallel_map(&items, params.concurrency, |(idx, repo_cp, branch)| {
-            push_single_repo(*idx, repo_cp.clone(), branch, params, runner, sink)
+            push_single_repo(
+                *idx,
+                repo_cp.clone(),
+                branch,
+                workspace_root,
+                params,
+                runner,
+                sink,
+            )
         });
 
         let mut tier_pushed_any = false;
@@ -102,6 +150,9 @@ pub(crate) fn execute_tiered_push<R: GitRunner + ?Sized>(
             if res.failed {
                 outcome.had_failure = true;
             }
+            if res.interrupted {
+                outcome.interrupted = true;
+            }
             if !res.raw_outputs.is_empty() {
                 outcome
                     .raw_outputs_by_index
@@ -109,15 +160,32 @@ pub(crate) fn execute_tiered_push<R: GitRunner + ?Sized>(
                     .or_default()
                     .extend(res.raw_outputs);
             }
+            let board_rep = board_report_after_push(&res.checkpoint, &target_branches[res.index]);
+            sink.emit(CoreEvent::RepoBoardUpdated(Box::new(board_rep)));
             repos[res.index] = res.checkpoint;
         }
 
-        if outcome.paused_for_conflict || outcome.had_failure {
+        if is_interrupted() {
+            outcome.interrupted = true;
+        }
+
+        if outcome.interrupted || outcome.paused_for_conflict || outcome.had_failure {
             break;
         }
 
         if params.tier_delay_secs > 0 && tier_pushed_any && tier_pos + 1 < tier_list.len() {
-            std::thread::sleep(Duration::from_secs(params.tier_delay_secs));
+            let delay_end = std::time::Instant::now() + Duration::from_secs(params.tier_delay_secs);
+            while std::time::Instant::now() < delay_end {
+                if is_interrupted() {
+                    outcome.interrupted = true;
+                    break;
+                }
+                let rem = delay_end.saturating_duration_since(std::time::Instant::now());
+                std::thread::sleep(rem.min(Duration::from_millis(50)));
+            }
+            if outcome.interrupted {
+                break;
+            }
         }
     }
 
@@ -128,14 +196,30 @@ fn push_single_repo<R: GitRunner + ?Sized>(
     index: usize,
     mut repo_cp: RepoCheckpoint,
     branch: &str,
+    workspace_root: &Path,
     params: TieredPushParams,
     runner: &R,
     sink: &dyn EventSink,
 ) -> SinglePushResult {
     let mut raw_outputs = Vec::new();
+    if is_interrupted() {
+        return SinglePushResult {
+            index,
+            checkpoint: repo_cp,
+            raw_outputs,
+            pushed_this_step: false,
+            paused_conflict: false,
+            failed: false,
+            interrupted: true,
+        };
+    }
+
     let git_repo = match GitRepo::open(&repo_cp.path, RunnerRef(runner)) {
         Ok(r) => r,
         Err(err) => {
+            if let Some(raw) = raw_from_git_error("open", &err) {
+                raw_outputs.push(raw);
+            }
             repo_cp.push_status = PushStatus::Failed;
             repo_cp.state = RepoCheckpointState::Failed;
             repo_cp
@@ -148,6 +232,7 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                 pushed_this_step: false,
                 paused_conflict: false,
                 failed: true,
+                interrupted: false,
             };
         }
     };
@@ -174,9 +259,10 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                 pushed_this_step: false,
                 paused_conflict: false,
                 failed: true,
+                interrupted: false,
             };
         }
-        repo_cp.push_status = PushStatus::NotRequested;
+        repo_cp.push_status = PushStatus::SkippedNoRemote;
         return SinglePushResult {
             index,
             checkpoint: repo_cp,
@@ -184,14 +270,75 @@ fn push_single_repo<R: GitRunner + ?Sized>(
             pushed_this_step: false,
             paused_conflict: false,
             failed: false,
+            interrupted: false,
         };
     }
 
-    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    let local_ref = format!("refs/heads/{branch}");
+    let current_local_oid = match git_repo.resolve_commit(&local_ref) {
+        Ok(oid) => oid,
+        Err(err) => {
+            if let Some(raw) = raw_from_git_error("rev-parse", &err) {
+                raw_outputs.push(raw);
+            }
+            repo_cp.push_status = PushStatus::Failed;
+            repo_cp.state = RepoCheckpointState::Failed;
+            repo_cp.issues.push(Issue::error(
+                IssueCode::CommandFailed,
+                format!(
+                    "failed to resolve local branch `{branch}` in `{}` before push: {err}",
+                    repo_cp.name
+                ),
+            ));
+            return SinglePushResult {
+                index,
+                checkpoint: repo_cp,
+                raw_outputs,
+                pushed_this_step: false,
+                paused_conflict: false,
+                failed: true,
+                interrupted: false,
+            };
+        }
+    };
+
+    if let Some(expected) = &repo_cp.new_target_oid
+        && current_local_oid.as_str() != expected.as_str()
+    {
+        repo_cp.push_status = PushStatus::Failed;
+        repo_cp.state = RepoCheckpointState::Failed;
+        repo_cp.issues.push(Issue::error(
+            IssueCode::CommandFailed,
+            format!(
+                "refusing to push `{branch}` in `{}`: branch tip moved from confirmed commit {} to {} after preview",
+                repo_cp.name,
+                expected.chars().take(8).collect::<String>(),
+                current_local_oid.short()
+            ),
+        ));
+        return SinglePushResult {
+            index,
+            checkpoint: repo_cp,
+            raw_outputs,
+            pushed_this_step: false,
+            paused_conflict: false,
+            failed: true,
+            interrupted: false,
+        };
+    }
+
+    // For already-merged-locally repos (`state == Skipped && ahead_of_remote`), push the local
+    // target commit directly; if remote rejects (non-fast-forward), fail cleanly without rebasing
+    // historical commits.
+    let is_previously_merged = repo_cp.state == RepoCheckpointState::Skipped;
+
+    // Bind push refspec strictly to the verified commit OID so concurrent branch mutations
+    // cannot push unconfirmed commits.
+    let refspec = format!("{current_local_oid}:refs/heads/{branch}");
     let push_opts = PushOpts {
         remote: repo_cp.remote.clone(),
         refspec,
-        set_upstream: params.set_upstream,
+        set_upstream: false,
         dry_run: params.dry_run,
         force_with_lease: false,
     };
@@ -201,11 +348,26 @@ fn push_single_repo<R: GitRunner + ?Sized>(
         phase: format!("pushing {branch} -> {}", repo_cp.remote),
     });
 
-    match git_repo.push(push_opts.clone()) {
+    match git_repo.push(push_opts) {
         Ok(out) => {
             raw_outputs.push(raw_from_git_output("push", &out));
             if !params.dry_run {
+                if params.set_upstream {
+                    let upstream = format!("{}/{branch}", repo_cp.remote);
+                    if let Err(err) = git_repo.set_branch_upstream(branch, &upstream) {
+                        repo_cp.issues.push(Issue::warning(
+                            IssueCode::CommandFailed,
+                            format!(
+                                "pushed `{branch}`, but failed to set upstream `{upstream}`: {err}"
+                            ),
+                        ));
+                    }
+                }
                 repo_cp.push_status = PushStatus::Pushed;
+                if is_previously_merged {
+                    repo_cp.new_target_oid = Some(current_local_oid.to_string());
+                    repo_cp.ahead_of_remote = false;
+                }
             }
             SinglePushResult {
                 index,
@@ -214,10 +376,23 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                 pushed_this_step: !params.dry_run,
                 paused_conflict: false,
                 failed: false,
+                interrupted: is_interrupted(),
             }
         }
+        Err(GitError::Interrupted) => SinglePushResult {
+            index,
+            checkpoint: repo_cp,
+            raw_outputs,
+            pushed_this_step: false,
+            paused_conflict: false,
+            failed: false,
+            interrupted: true,
+        },
         Err(GitError::NonFastForward { .. })
-            if !params.dry_run && params.rejected_push == RejectedPushPolicy::RebaseMergesOnce =>
+            if !params.dry_run
+                && !is_previously_merged
+                && params.rejected_push == RejectedPushPolicy::RebaseMergesOnce
+                && params.merge_strategy != MergeStrategy::FfOnly =>
         {
             sink.emit(CoreEvent::RepoProgress {
                 repo: repo_cp.name.clone(),
@@ -225,6 +400,20 @@ fn push_single_repo<R: GitRunner + ?Sized>(
             });
 
             if let Err(err) = git_repo.fetch_remote(&repo_cp.remote, true) {
+                if matches!(err, GitError::Interrupted) {
+                    return SinglePushResult {
+                        index,
+                        checkpoint: repo_cp,
+                        raw_outputs,
+                        pushed_this_step: false,
+                        paused_conflict: false,
+                        failed: false,
+                        interrupted: true,
+                    };
+                }
+                if let Some(raw) = raw_from_git_error("fetch", &err) {
+                    raw_outputs.push(raw);
+                }
                 repo_cp.push_status = PushStatus::Failed;
                 repo_cp.state = RepoCheckpointState::Failed;
                 repo_cp.issues.push(Issue::error(
@@ -238,12 +427,64 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                     pushed_this_step: false,
                     paused_conflict: false,
                     failed: true,
+                    interrupted: false,
                 };
             }
 
-            let status = match git_repo.status() {
+            let remote_ref_check = format!("refs/remotes/{}/{branch}", repo_cp.remote);
+            match git_repo.remote_has_locally_rewritten_commits(branch, &remote_ref_check) {
+                Ok(true) => {
+                    repo_cp.push_status = PushStatus::Failed;
+                    repo_cp.state = RepoCheckpointState::Failed;
+                    repo_cp.issues.push(Issue::error(
+                        IssueCode::NonFastForward,
+                        format!(
+                            "local `{branch}` in `{}` was rewritten (amended/rebased) relative to `{}/{branch}`; refusing automatic rebase so rewritten commits are not resurrected (run `git push --force-with-lease` manually if intended)",
+                            repo_cp.name, repo_cp.remote
+                        ),
+                    ));
+                    return SinglePushResult {
+                        index,
+                        checkpoint: repo_cp,
+                        raw_outputs,
+                        pushed_this_step: false,
+                        paused_conflict: false,
+                        failed: true,
+                        interrupted: false,
+                    };
+                }
+                Err(err) => {
+                    if let Some(raw) = raw_from_git_error("rev-list", &err) {
+                        raw_outputs.push(raw);
+                    }
+                    repo_cp.push_status = PushStatus::Failed;
+                    repo_cp.state = RepoCheckpointState::Failed;
+                    repo_cp.issues.push(Issue::error(
+                        IssueCode::CommandFailed,
+                        format!(
+                            "failed to verify local rewrite history for `{branch}` in `{}` before auto-rebase: {err}",
+                            repo_cp.name
+                        ),
+                    ));
+                    return SinglePushResult {
+                        index,
+                        checkpoint: repo_cp,
+                        raw_outputs,
+                        pushed_this_step: false,
+                        paused_conflict: false,
+                        failed: true,
+                        interrupted: false,
+                    };
+                }
+                Ok(false) => {}
+            }
+
+            let status = match repo_status_clean_mgit(&git_repo, workspace_root) {
                 Ok(st) => st,
                 Err(err) => {
+                    if let Some(raw) = raw_from_git_error("status", &err) {
+                        raw_outputs.push(raw);
+                    }
                     repo_cp.push_status = PushStatus::Failed;
                     repo_cp.state = RepoCheckpointState::Failed;
                     repo_cp
@@ -256,9 +497,31 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                         pushed_this_step: false,
                         paused_conflict: false,
                         failed: true,
+                        interrupted: false,
                     };
                 }
             };
+
+            if let Some(op) = status.in_progress {
+                repo_cp.push_status = PushStatus::Failed;
+                repo_cp.state = RepoCheckpointState::Failed;
+                repo_cp.issues.push(Issue::error(
+                    IssueCode::ActiveOperationInProgress,
+                    format!(
+                        "cannot run rebase-merges push retry in `{}`: active Git operation in progress ({op:?})",
+                        repo_cp.name
+                    ),
+                ));
+                return SinglePushResult {
+                    index,
+                    checkpoint: repo_cp,
+                    raw_outputs,
+                    pushed_this_step: false,
+                    paused_conflict: false,
+                    failed: true,
+                    interrupted: false,
+                };
+            }
 
             if status.is_dirty() {
                 repo_cp.push_status = PushStatus::Failed;
@@ -280,11 +543,15 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                     pushed_this_step: false,
                     paused_conflict: false,
                     failed: true,
+                    interrupted: false,
                 };
             }
 
             if status.branch.as_deref() != Some(branch) {
                 if let Err(err) = git_repo.switch(branch) {
+                    if let Some(raw) = raw_from_git_error("switch", &err) {
+                        raw_outputs.push(raw);
+                    }
                     repo_cp.push_status = PushStatus::Failed;
                     repo_cp.state = RepoCheckpointState::Failed;
                     repo_cp.issues.push(Issue::error(
@@ -298,22 +565,62 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                         pushed_this_step: false,
                         paused_conflict: false,
                         failed: true,
+                        interrupted: false,
                     };
                 }
                 repo_cp.switched_worktree = true;
             }
 
             let onto = format!("refs/remotes/{}/{branch}", repo_cp.remote);
+            let onto_oid = git_repo.resolve_commit(&onto).ok();
             let had_two_parent_merge = repo_cp.merge_parents_count == Some(2);
+            let prior_stage = repo_cp.execution_stage;
+            repo_cp.execution_stage = RepoExecutionStage::InProgress;
 
             match git_repo.rebase(&onto, true) {
                 Ok(rebase_out) => {
                     raw_outputs.push(raw_from_git_output("rebase-merges", &rebase_out));
                 }
+                Err(GitError::Interrupted) => {
+                    let live_op = git_repo.detect_in_progress();
+                    if live_op == Some(InProgressOp::Rebasing) {
+                        repo_cp.paused_in_rebase = true;
+                        repo_cp.rebase_onto_oid = onto_oid.map(|o| o.to_string());
+                    } else if !repo_cp.switched_worktree && live_op.is_none() {
+                        repo_cp.execution_stage = prior_stage;
+                    }
+                    return SinglePushResult {
+                        index,
+                        checkpoint: repo_cp,
+                        raw_outputs,
+                        pushed_this_step: false,
+                        paused_conflict: false,
+                        failed: false,
+                        interrupted: true,
+                    };
+                }
                 Err(GitError::RebaseConflict { files, .. }) => {
+                    let pre_rebase_owned = if repo_cp.merge_mode.is_none() {
+                        repo_cp.prev_target_oid.as_deref() == Some(current_local_oid.as_str())
+                            || repo_cp.rollback_target_oid.as_deref()
+                                == Some(current_local_oid.as_str())
+                    } else {
+                        repo_cp.rollback_target_oid.as_deref() == Some(current_local_oid.as_str())
+                    };
+                    if !pre_rebase_owned {
+                        repo_cp.rollback_target_oid = None;
+                    }
+                    repo_cp.execution_stage = RepoExecutionStage::InProgress;
                     repo_cp.state = RepoCheckpointState::PausedConflict;
                     repo_cp.push_status = PushStatus::Failed;
+                    repo_cp.paused_in_rebase = true;
+                    repo_cp.rebase_onto_oid = onto_oid.map(|o| o.to_string());
                     repo_cp.conflict_files = files.clone();
+                    for f in &files {
+                        if !repo_cp.original_conflict_files.contains(f) {
+                            repo_cp.original_conflict_files.push(f.clone());
+                        }
+                    }
                     repo_cp.issues.push(
                         Issue::error(
                             IssueCode::RebaseConflict,
@@ -331,9 +638,20 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                         pushed_this_step: false,
                         paused_conflict: true,
                         failed: false,
+                        interrupted: false,
                     };
                 }
                 Err(err) => {
+                    let live_op = git_repo.detect_in_progress();
+                    if live_op == Some(InProgressOp::Rebasing) {
+                        repo_cp.paused_in_rebase = true;
+                        repo_cp.rebase_onto_oid = onto_oid.map(|o| o.to_string());
+                    } else if !repo_cp.switched_worktree && live_op.is_none() {
+                        repo_cp.execution_stage = prior_stage;
+                    }
+                    if let Some(raw) = raw_from_git_error("rebase-merges", &err) {
+                        raw_outputs.push(raw);
+                    }
                     repo_cp.push_status = PushStatus::Failed;
                     repo_cp.state = RepoCheckpointState::Failed;
                     repo_cp.issues.push(Issue::error(
@@ -347,6 +665,7 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                         pushed_this_step: false,
                         paused_conflict: false,
                         failed: true,
+                        interrupted: false,
                     };
                 }
             }
@@ -354,6 +673,9 @@ fn push_single_repo<R: GitRunner + ?Sized>(
             let new_oid = match git_repo.resolve_commit("HEAD") {
                 Ok(oid) => oid,
                 Err(err) => {
+                    if let Some(raw) = raw_from_git_error("rev-parse", &err) {
+                        raw_outputs.push(raw);
+                    }
                     repo_cp.push_status = PushStatus::Failed;
                     repo_cp.state = RepoCheckpointState::Failed;
                     repo_cp
@@ -366,6 +688,7 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                         pushed_this_step: false,
                         paused_conflict: false,
                         failed: true,
+                        interrupted: false,
                     };
                 }
             };
@@ -373,6 +696,9 @@ fn push_single_repo<R: GitRunner + ?Sized>(
             let parents = match git_repo.commit_parents(new_oid.as_str()) {
                 Ok(p) => p,
                 Err(err) => {
+                    if let Some(raw) = raw_from_git_error("rev-list", &err) {
+                        raw_outputs.push(raw);
+                    }
                     repo_cp.push_status = PushStatus::Failed;
                     repo_cp.state = RepoCheckpointState::Failed;
                     repo_cp
@@ -385,6 +711,7 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                         pushed_this_step: false,
                         paused_conflict: false,
                         failed: true,
+                        interrupted: false,
                     };
                 }
             };
@@ -409,21 +736,55 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                     pushed_this_step: false,
                     paused_conflict: false,
                     failed: true,
+                    interrupted: false,
                 };
             }
 
+            repo_cp.execution_stage = RepoExecutionStage::Completed;
             repo_cp.new_target_oid = Some(new_oid.to_string());
+            repo_cp.validated_push_oid = Some(new_oid.to_string());
+            let pre_rebase_owned = if repo_cp.merge_mode.is_none() {
+                repo_cp.prev_target_oid.as_deref() == Some(current_local_oid.as_str())
+                    || repo_cp.rollback_target_oid.as_deref() == Some(current_local_oid.as_str())
+            } else {
+                repo_cp.rollback_target_oid.as_deref() == Some(current_local_oid.as_str())
+            };
+            repo_cp.rollback_target_oid = if pre_rebase_owned {
+                Some(new_oid.to_string())
+            } else {
+                None
+            };
             repo_cp.merge_parents_count = Some(parents.len());
             repo_cp.rebased_on_push_retry = true;
+            repo_cp.paused_in_rebase = false;
 
             sink.emit(CoreEvent::RepoProgress {
                 repo: repo_cp.name.clone(),
                 phase: format!("retrying push {branch} -> {}", repo_cp.remote),
             });
 
-            match git_repo.push(push_opts) {
+            let retry_push_opts = PushOpts {
+                remote: repo_cp.remote.clone(),
+                refspec: format!("{new_oid}:refs/heads/{branch}"),
+                set_upstream: false,
+                dry_run: params.dry_run,
+                force_with_lease: false,
+            };
+
+            match git_repo.push(retry_push_opts) {
                 Ok(retry_out) => {
                     raw_outputs.push(raw_from_git_output("push-retry", &retry_out));
+                    if params.set_upstream {
+                        let upstream = format!("{}/{branch}", repo_cp.remote);
+                        if let Err(err) = git_repo.set_branch_upstream(branch, &upstream) {
+                            repo_cp.issues.push(Issue::warning(
+                                IssueCode::CommandFailed,
+                                format!(
+                                    "pushed `{branch}`, but failed to set upstream `{upstream}`: {err}"
+                                ),
+                            ));
+                        }
+                    }
                     repo_cp.push_status = PushStatus::RebasedAndPushed;
                     SinglePushResult {
                         index,
@@ -432,9 +793,22 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                         pushed_this_step: true,
                         paused_conflict: false,
                         failed: false,
+                        interrupted: is_interrupted(),
                     }
                 }
+                Err(GitError::Interrupted) => SinglePushResult {
+                    index,
+                    checkpoint: repo_cp,
+                    raw_outputs,
+                    pushed_this_step: false,
+                    paused_conflict: false,
+                    failed: false,
+                    interrupted: true,
+                },
                 Err(err) => {
+                    if let Some(raw) = raw_from_git_error("push-retry", &err) {
+                        raw_outputs.push(raw);
+                    }
                     let code = match err {
                         GitError::NonFastForward { .. } => IssueCode::NonFastForward,
                         _ => IssueCode::CommandFailed,
@@ -452,11 +826,15 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                         pushed_this_step: false,
                         paused_conflict: false,
                         failed: true,
+                        interrupted: false,
                     }
                 }
             }
         }
         Err(err) => {
+            if let Some(raw) = raw_from_git_error("push", &err) {
+                raw_outputs.push(raw);
+            }
             let code = match err {
                 GitError::NonFastForward { .. } => IssueCode::NonFastForward,
                 _ => IssueCode::CommandFailed,
@@ -471,17 +849,20 @@ fn push_single_repo<R: GitRunner + ?Sized>(
                 pushed_this_step: false,
                 paused_conflict: false,
                 failed: true,
+                interrupted: false,
             }
         }
     }
 }
 
 /// Restores any repositories whose worktree was switched during merge/push/resume
-/// according to `restore_policy`. Never touches repositories with `switched_worktree == false`.
+/// according to `restore_policy`. Never touches repositories with `switched_worktree == false`,
+/// `PausedConflict`, `Aborted`, or outside `scope`. Stops immediately on forced interrupt.
 pub(crate) fn restore_switched_worktrees<R: GitRunner + ?Sized>(
     repos: &mut [RepoCheckpoint],
     source: &str,
     restore_policy: RestorePolicy,
+    scope: Option<&HashSet<String>>,
     runner: &R,
     sink: &dyn EventSink,
 ) {
@@ -490,7 +871,20 @@ pub(crate) fn restore_switched_worktrees<R: GitRunner + ?Sized>(
     }
 
     for repo_cp in repos.iter_mut() {
-        if !repo_cp.switched_worktree || repo_cp.state == RepoCheckpointState::PausedConflict {
+        if git_wrapper::is_force_interrupted() {
+            break;
+        }
+        if let Some(allowed) = scope
+            && !allowed.contains(&repo_cp.name)
+        {
+            continue;
+        }
+        if !repo_cp.switched_worktree
+            || matches!(
+                repo_cp.state,
+                RepoCheckpointState::PausedConflict | RepoCheckpointState::Aborted
+            )
+        {
             continue;
         }
         let restore_target = match restore_policy {
@@ -508,22 +902,33 @@ pub(crate) fn restore_switched_worktrees<R: GitRunner + ?Sized>(
             continue;
         };
 
-        let Ok(git_repo) = GitRepo::open(&repo_cp.path, RunnerRef(runner)) else {
-            continue;
-        };
-        if git_repo.symbolic_head_branch().ok().flatten().as_deref() == Some(branch) {
-            continue;
-        }
-        sink.emit(CoreEvent::RepoProgress {
-            repo: repo_cp.name.clone(),
-            phase: format!("restoring {branch}"),
+        git_wrapper::with_interrupt_cleanup(|| {
+            let Ok(git_repo) = GitRepo::open(&repo_cp.path, RunnerRef(runner)) else {
+                return;
+            };
+            if git_repo.detect_in_progress().is_some() {
+                return;
+            }
+            if git_repo.symbolic_head_branch().ok().flatten().as_deref() == Some(branch) {
+                repo_cp.switched_worktree = false;
+                return;
+            }
+            sink.emit(CoreEvent::RepoProgress {
+                repo: repo_cp.name.clone(),
+                phase: format!("restoring {branch}"),
+            });
+            match git_repo.switch(branch) {
+                Ok(()) => {
+                    repo_cp.switched_worktree = false;
+                }
+                Err(err) => {
+                    repo_cp.issues.push(Issue::warning(
+                        IssueCode::CommandFailed,
+                        format!("failed to restore worktree to `{branch}`: {err}"),
+                    ));
+                }
+            }
         });
-        if let Err(err) = git_repo.switch(branch) {
-            repo_cp.issues.push(Issue::warning(
-                IssueCode::CommandFailed,
-                format!("failed to restore worktree to `{branch}`: {err}"),
-            ));
-        }
     }
 }
 
@@ -545,16 +950,14 @@ pub fn run_push<R: GitRunner + ?Sized>(
         Some(WorkspaceLock::acquire(&loaded.workspace_root)?)
     };
 
-    if has_active_resumable_run(&loaded.workspace_root)?.is_some() {
-        return Err(CoreError::WorkspaceLocked {
-            lock_path: loaded.workspace_root.join(".mgit").join("lock"),
+    if let Some(paused_run_id) = has_active_resumable_run(&loaded.workspace_root)? {
+        return Err(CoreError::RunPaused {
+            run_id: paused_run_id,
         });
     }
 
-    // Resolve default target branch when `--branch` is omitted:
-    // 1. Recent completed `merge --no-push` checkpoint's `target` (Scenario #10 seamless flow)
-    // 2. `state.last_target` if set
-    // 3. Per-repo current branch
+    // Resolve target branch: explicit `--branch <REF>` or per-repo current checked-out branch.
+    // Never implicitly guess from previous merge checkpoints or `state.last_target`.
     let default_branch: Option<String> = if let Some(b) = &opts.branch {
         let trimmed = b.trim();
         if trimmed.is_empty() {
@@ -564,29 +967,20 @@ pub fn run_push<R: GitRunner + ?Sized>(
         }
         Some(trimmed.to_string())
     } else {
-        let from_latest = load_latest_checkpoint_if_exists(&loaded.workspace_root)?
-            .filter(|cp| {
-                !cp.push_intent
-                    && cp.status == OverallStatus::Succeeded
-                    && !cp.target.is_empty()
-                    && (cp.command == "merge" || cp.command == "deploy" || cp.command == "resume")
-            })
-            .map(|cp| cp.target);
-        from_latest.or_else(|| {
-            loaded
-                .config
-                .state
-                .last_target
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        })
+        None
     };
 
     let push_noop = opts.push_noop.unwrap_or(loaded.config.policies.push_noop);
     let run_id = generate_run_id();
     let ws_summary = workspace_summary(&loaded, &opts.filter);
+
+    emit_workspace_ready(
+        &selected,
+        &loaded.workspace_root,
+        loaded.config.policies.concurrency,
+        runner,
+        sink,
+    );
 
     sink.emit(CoreEvent::RunStarted {
         command: "push".to_string(),
@@ -597,11 +991,13 @@ pub fn run_push<R: GitRunner + ?Sized>(
     struct InspectItem {
         before: Option<RepoSnap>,
         branch: String,
+        remote_oid: Option<String>,
         checkpoint: RepoCheckpoint,
         eligible: bool,
         detail: Option<String>,
     }
 
+    let ws_root = loaded.workspace_root.clone();
     let inspected = parallel_map(&selected, loaded.config.policies.concurrency, |repo| {
         let git_repo = match GitRepo::open(&repo.abs_path, RunnerRef(runner)) {
             Ok(r) => r,
@@ -609,30 +1005,45 @@ pub fn run_push<R: GitRunner + ?Sized>(
                 let cp = RepoCheckpoint {
                     name: repo.config.name.clone(),
                     path: repo.abs_path.clone(),
+                    rel_path: Some(repo.config.path.clone()),
                     remote: repo.remote.clone(),
                     push_tier: repo.effective_push_tier,
+                    target_branch: default_branch.clone(),
                     source_ref: None,
+                    source_oid: None,
+                    ahead_of_remote: false,
+                    remote_target_oid: None,
+                    ahead_commits: 0,
                     initial_branch: None,
                     initial_oid: None,
                     initial_dirty: false,
                     prev_target_oid: None,
                     new_target_oid: None,
+                    validated_push_oid: None,
+                    rollback_target_oid: None,
+                    confirmed_push_oid: None,
+                    push_declined: false,
                     merge_mode: None,
                     planned_action: PlannedRepoAction::Fail,
                     state: RepoCheckpointState::Failed,
+                    execution_stage: RepoExecutionStage::NotStarted,
                     switched_worktree: false,
                     push_status: PushStatus::Failed,
                     rebased_on_push_retry: false,
+                    paused_in_rebase: false,
+                    rebase_onto_oid: None,
                     merge_parents_count: None,
                     diff_stat: None,
                     changed_files: Vec::new(),
                     conflict_files: Vec::new(),
+                    original_conflict_files: Vec::new(),
                     skip_reason: None,
                     issues: vec![Issue::error(IssueCode::CommandFailed, err.to_string())],
                 };
                 return InspectItem {
                     before: None,
                     branch: default_branch.clone().unwrap_or_default(),
+                    remote_oid: None,
                     checkpoint: cp,
                     eligible: false,
                     detail: None,
@@ -640,36 +1051,51 @@ pub fn run_push<R: GitRunner + ?Sized>(
             }
         };
 
-        let status = match git_repo.status() {
+        let status = match repo_status_clean_mgit(&git_repo, &ws_root) {
             Ok(st) => st,
             Err(err) => {
                 let cp = RepoCheckpoint {
                     name: repo.config.name.clone(),
                     path: repo.abs_path.clone(),
+                    rel_path: Some(repo.config.path.clone()),
                     remote: repo.remote.clone(),
                     push_tier: repo.effective_push_tier,
+                    target_branch: default_branch.clone(),
                     source_ref: None,
+                    source_oid: None,
+                    ahead_of_remote: false,
+                    remote_target_oid: None,
+                    ahead_commits: 0,
                     initial_branch: None,
                     initial_oid: None,
                     initial_dirty: false,
                     prev_target_oid: None,
                     new_target_oid: None,
+                    validated_push_oid: None,
+                    rollback_target_oid: None,
+                    confirmed_push_oid: None,
+                    push_declined: false,
                     merge_mode: None,
                     planned_action: PlannedRepoAction::Fail,
                     state: RepoCheckpointState::Failed,
+                    execution_stage: RepoExecutionStage::NotStarted,
                     switched_worktree: false,
                     push_status: PushStatus::Failed,
                     rebased_on_push_retry: false,
+                    paused_in_rebase: false,
+                    rebase_onto_oid: None,
                     merge_parents_count: None,
                     diff_stat: None,
                     changed_files: Vec::new(),
                     conflict_files: Vec::new(),
+                    original_conflict_files: Vec::new(),
                     skip_reason: None,
                     issues: vec![Issue::error(IssueCode::CommandFailed, err.to_string())],
                 };
                 return InspectItem {
                     before: None,
                     branch: default_branch.clone().unwrap_or_default(),
+                    remote_oid: None,
                     checkpoint: cp,
                     eligible: false,
                     detail: None,
@@ -682,24 +1108,38 @@ pub fn run_push<R: GitRunner + ?Sized>(
             let cp = RepoCheckpoint {
                 name: repo.config.name.clone(),
                 path: repo.abs_path.clone(),
+                rel_path: Some(repo.config.path.clone()),
                 remote: repo.remote.clone(),
                 push_tier: repo.effective_push_tier,
+                target_branch: default_branch.clone(),
                 source_ref: None,
+                source_oid: None,
+                ahead_of_remote: false,
+                remote_target_oid: None,
+                ahead_commits: 0,
                 initial_branch: before_snap.branch.clone(),
                 initial_oid: before_snap.oid.clone(),
                 initial_dirty: before_snap.dirty,
                 prev_target_oid: None,
                 new_target_oid: None,
+                validated_push_oid: None,
+                rollback_target_oid: None,
+                confirmed_push_oid: None,
+                push_declined: false,
                 merge_mode: None,
                 planned_action: PlannedRepoAction::Block,
                 state: RepoCheckpointState::Blocked,
+                execution_stage: RepoExecutionStage::NotStarted,
                 switched_worktree: false,
                 push_status: PushStatus::NotRequested,
                 rebased_on_push_retry: false,
+                paused_in_rebase: false,
+                rebase_onto_oid: None,
                 merge_parents_count: None,
                 diff_stat: None,
                 changed_files: Vec::new(),
                 conflict_files: Vec::new(),
+                original_conflict_files: Vec::new(),
                 skip_reason: None,
                 issues: vec![Issue::error(
                     IssueCode::ActiveOperationInProgress,
@@ -709,6 +1149,7 @@ pub fn run_push<R: GitRunner + ?Sized>(
             return InspectItem {
                 before: Some(before_snap),
                 branch: default_branch.clone().unwrap_or_default(),
+                remote_oid: None,
                 checkpoint: cp,
                 eligible: false,
                 detail: None,
@@ -722,24 +1163,38 @@ pub fn run_push<R: GitRunner + ?Sized>(
                 let cp = RepoCheckpoint {
                     name: repo.config.name.clone(),
                     path: repo.abs_path.clone(),
+                    rel_path: Some(repo.config.path.clone()),
                     remote: repo.remote.clone(),
                     push_tier: repo.effective_push_tier,
+                    target_branch: None,
                     source_ref: None,
+                    source_oid: None,
+                    ahead_of_remote: false,
+                    remote_target_oid: None,
+                    ahead_commits: 0,
                     initial_branch: None,
                     initial_oid: before_snap.oid.clone(),
                     initial_dirty: before_snap.dirty,
                     prev_target_oid: None,
                     new_target_oid: None,
+                    validated_push_oid: None,
+                    rollback_target_oid: None,
+                    confirmed_push_oid: None,
+                    push_declined: false,
                     merge_mode: None,
                     planned_action: PlannedRepoAction::Block,
                     state: RepoCheckpointState::Blocked,
+                    execution_stage: RepoExecutionStage::NotStarted,
                     switched_worktree: false,
                     push_status: PushStatus::NotRequested,
                     rebased_on_push_retry: false,
+                    paused_in_rebase: false,
+                    rebase_onto_oid: None,
                     merge_parents_count: None,
                     diff_stat: None,
                     changed_files: Vec::new(),
                     conflict_files: Vec::new(),
+                    original_conflict_files: Vec::new(),
                     skip_reason: None,
                     issues: vec![Issue::error(
                         IssueCode::InvalidArguments,
@@ -752,6 +1207,7 @@ pub fn run_push<R: GitRunner + ?Sized>(
                 return InspectItem {
                     before: Some(before_snap),
                     branch: String::new(),
+                    remote_oid: None,
                     checkpoint: cp,
                     eligible: false,
                     detail: None,
@@ -764,24 +1220,38 @@ pub fn run_push<R: GitRunner + ?Sized>(
             let cp = RepoCheckpoint {
                 name: repo.config.name.clone(),
                 path: repo.abs_path.clone(),
+                rel_path: Some(repo.config.path.clone()),
                 remote: repo.remote.clone(),
                 push_tier: repo.effective_push_tier,
+                target_branch: Some(target_branch.clone()),
                 source_ref: None,
+                source_oid: None,
+                ahead_of_remote: false,
+                remote_target_oid: None,
+                ahead_commits: 0,
                 initial_branch: before_snap.branch.clone(),
                 initial_oid: before_snap.oid.clone(),
                 initial_dirty: before_snap.dirty,
                 prev_target_oid: None,
                 new_target_oid: None,
+                validated_push_oid: None,
+                rollback_target_oid: None,
+                confirmed_push_oid: None,
+                push_declined: false,
                 merge_mode: None,
                 planned_action: PlannedRepoAction::Skip,
                 state: RepoCheckpointState::Skipped,
+                execution_stage: RepoExecutionStage::NotStarted,
                 switched_worktree: false,
                 push_status: PushStatus::SkippedNotMerged,
                 rebased_on_push_retry: false,
+                paused_in_rebase: false,
+                rebase_onto_oid: None,
                 merge_parents_count: None,
                 diff_stat: None,
                 changed_files: Vec::new(),
                 conflict_files: Vec::new(),
+                original_conflict_files: Vec::new(),
                 skip_reason: Some(IssueCode::MissingSourceBranch),
                 issues: vec![Issue::info(
                     IssueCode::MissingSourceBranch,
@@ -791,6 +1261,7 @@ pub fn run_push<R: GitRunner + ?Sized>(
             return InspectItem {
                 before: Some(before_snap),
                 branch: target_branch,
+                remote_oid: None,
                 checkpoint: cp,
                 eligible: false,
                 detail: Some("local branch missing (skipped)".to_string()),
@@ -799,6 +1270,7 @@ pub fn run_push<R: GitRunner + ?Sized>(
 
         let remote_ref = format!("refs/remotes/{}/{target_branch}", repo.remote);
         let remote_oid = git_repo.resolve_commit(&remote_ref).ok();
+        let remote_oid_str = remote_oid.as_ref().map(ToString::to_string);
         let parents_count = git_repo
             .commit_parents(local_oid.as_str())
             .ok()
@@ -824,57 +1296,89 @@ pub fn run_push<R: GitRunner + ?Sized>(
             let cp = RepoCheckpoint {
                 name: repo.config.name.clone(),
                 path: repo.abs_path.clone(),
+                rel_path: Some(repo.config.path.clone()),
                 remote: repo.remote.clone(),
                 push_tier: repo.effective_push_tier,
+                target_branch: Some(target_branch.clone()),
                 source_ref: None,
+                source_oid: None,
+                ahead_of_remote: false,
+                remote_target_oid: None,
+                ahead_commits: 0,
                 initial_branch: before_snap.branch.clone(),
                 initial_oid: before_snap.oid.clone(),
                 initial_dirty: before_snap.dirty,
-                prev_target_oid: remote_oid.map(|o| o.to_string()),
+                prev_target_oid: Some(local_oid.to_string()),
                 new_target_oid: Some(local_oid.to_string()),
+                validated_push_oid: None,
+                rollback_target_oid: None,
+                confirmed_push_oid: Some(local_oid.to_string()),
+                push_declined: false,
                 merge_mode: None,
                 planned_action: PlannedRepoAction::Skip,
                 state: RepoCheckpointState::Skipped,
+                execution_stage: RepoExecutionStage::NotStarted,
                 switched_worktree: false,
                 push_status: PushStatus::SkippedUpToDate,
                 rebased_on_push_retry: false,
+                paused_in_rebase: false,
+                rebase_onto_oid: None,
                 merge_parents_count: parents_count,
                 diff_stat: None,
                 changed_files: Vec::new(),
                 conflict_files: Vec::new(),
+                original_conflict_files: Vec::new(),
                 skip_reason: Some(IssueCode::AlreadyMerged),
                 issues: Vec::new(),
             };
             return InspectItem {
                 before: Some(before_snap),
                 branch: target_branch.clone(),
+                remote_oid: remote_oid_str,
                 checkpoint: cp,
                 eligible: false,
                 detail: Some(format!("`{target_branch}` up to date with {}", repo.remote)),
             };
         }
 
+        // Record the pre-push LOCAL commit OID as `prev_target_oid` so `abort` after a
+        // rebase conflict restores the user's pre-existing local work instead of resetting
+        // back to `remote_oid`.
         let cp = RepoCheckpoint {
             name: repo.config.name.clone(),
             path: repo.abs_path.clone(),
+            rel_path: Some(repo.config.path.clone()),
             remote: repo.remote.clone(),
             push_tier: repo.effective_push_tier,
+            target_branch: Some(target_branch.clone()),
             source_ref: None,
+            source_oid: None,
+            ahead_of_remote: false,
+            remote_target_oid: None,
+            ahead_commits: 0,
             initial_branch: before_snap.branch.clone(),
             initial_oid: before_snap.oid.clone(),
             initial_dirty: before_snap.dirty,
-            prev_target_oid: remote_oid.map(|o| o.to_string()),
+            prev_target_oid: Some(local_oid.to_string()),
             new_target_oid: Some(local_oid.to_string()),
+            validated_push_oid: None,
+            rollback_target_oid: None,
+            confirmed_push_oid: Some(local_oid.to_string()),
+            push_declined: false,
             merge_mode: None,
             planned_action: PlannedRepoAction::MergeNoWorktree,
             state: RepoCheckpointState::Merged,
+            execution_stage: RepoExecutionStage::NotStarted,
             switched_worktree: false,
             push_status: PushStatus::NotRequested,
             rebased_on_push_retry: false,
+            paused_in_rebase: false,
+            rebase_onto_oid: None,
             merge_parents_count: parents_count,
             diff_stat: None,
             changed_files: Vec::new(),
             conflict_files: Vec::new(),
+            original_conflict_files: Vec::new(),
             skip_reason: None,
             issues: Vec::new(),
         };
@@ -882,6 +1386,7 @@ pub fn run_push<R: GitRunner + ?Sized>(
         InspectItem {
             before: Some(before_snap),
             branch: target_branch.clone(),
+            remote_oid: remote_oid_str,
             checkpoint: cp,
             eligible: true,
             detail: Some(if opts.dry_run {
@@ -894,6 +1399,7 @@ pub fn run_push<R: GitRunner + ?Sized>(
 
     let mut before_snaps: Vec<Option<RepoSnap>> = Vec::with_capacity(inspected.len());
     let mut target_branches: Vec<String> = Vec::with_capacity(inspected.len());
+    let mut remote_oids: Vec<Option<String>> = Vec::with_capacity(inspected.len());
     let mut checkpoints: Vec<RepoCheckpoint> = Vec::with_capacity(inspected.len());
     let mut details: Vec<Option<String>> = Vec::with_capacity(inspected.len());
     let mut eligible_indices: Vec<usize> = Vec::new();
@@ -901,11 +1407,48 @@ pub fn run_push<R: GitRunner + ?Sized>(
     for (idx, item) in inspected.into_iter().enumerate() {
         before_snaps.push(item.before);
         target_branches.push(item.branch);
+        remote_oids.push(item.remote_oid);
         if item.eligible {
             eligible_indices.push(idx);
         }
         checkpoints.push(item.checkpoint);
         details.push(item.detail);
+    }
+
+    let all_missing_branch = default_branch.is_some()
+        && !checkpoints.is_empty()
+        && checkpoints.iter().all(|c| {
+            c.state == RepoCheckpointState::Skipped
+                && c.skip_reason == Some(IssueCode::MissingSourceBranch)
+        });
+    if all_missing_branch {
+        let missing_name = default_branch.as_deref().unwrap_or("");
+        let mut reports = Vec::with_capacity(checkpoints.len());
+        for (idx, cp) in checkpoints.iter().enumerate() {
+            let mut r = RepoReport::new(
+                cp.name.clone(),
+                cp.path.clone(),
+                cp.push_tier,
+                RepoAction::Blocked,
+            );
+            r.before = before_snaps[idx].clone();
+            r.after = before_snaps[idx].clone();
+            r.issues.push(Issue::error(
+                IssueCode::MissingSourceBranch,
+                format!("branch `{missing_name}` does not exist in any selected repository"),
+            ));
+            sink.emit(CoreEvent::RepoFinished(Box::new(r.clone())));
+            reports.push(r);
+        }
+        return Ok(finish_report(
+            "push",
+            run_id,
+            ws_summary,
+            reports,
+            Vec::new(),
+            (OverallStatus::Blocked, 3),
+            sink,
+        ));
     }
 
     let has_blocker_or_failure = checkpoints.iter().any(|c| {
@@ -929,7 +1472,9 @@ pub fn run_push<R: GitRunner + ?Sized>(
             r.before = before_snaps[idx].clone();
             r.after = before_snaps[idx].clone();
             r.push_status = cp.push_status;
-            r.prev_target_oid = cp.prev_target_oid.clone();
+            r.prev_target_oid = remote_oids[idx]
+                .clone()
+                .or_else(|| cp.prev_target_oid.clone());
             r.new_target_oid = cp.new_target_oid.clone();
             r.merge_parents_count = cp.merge_parents_count;
             r.detail = details[idx].clone();
@@ -964,6 +1509,7 @@ pub fn run_push<R: GitRunner + ?Sized>(
         &mut checkpoints,
         &target_branches,
         &eligible_indices,
+        &loaded.workspace_root,
         TieredPushParams {
             merge_strategy: loaded.config.policies.merge_strategy,
             rejected_push: loaded.config.policies.rejected_push,
@@ -982,6 +1528,7 @@ pub fn run_push<R: GitRunner + ?Sized>(
             &mut checkpoints,
             "",
             loaded.config.policies.restore,
+            None,
             runner,
             sink,
         );
@@ -1002,34 +1549,41 @@ pub fn run_push<R: GitRunner + ?Sized>(
             RepoCheckpointState::Pending | RepoCheckpointState::Aborted => RepoAction::Skipped,
         };
 
-        let after_snap = GitRepo::open(&cp.path, RunnerRef(runner))
-            .and_then(|r| r.status())
-            .ok()
-            .map(|st| RepoSnap::from_worktree_status(&st))
-            .or_else(|| before_snaps[idx].clone());
+        let after_snap = if git_wrapper::is_force_interrupted() {
+            None
+        } else {
+            git_wrapper::with_interrupt_cleanup(|| {
+                GitRepo::open(&cp.path, RunnerRef(runner))
+                    .and_then(|r| repo_status_clean_mgit(&r, &loaded.workspace_root))
+                    .ok()
+                    .map(|st| RepoSnap::from_worktree_status(&st))
+            })
+        }
+        .or_else(|| before_snaps[idx].clone());
 
         let mut r = RepoReport::new(cp.name.clone(), cp.path.clone(), cp.push_tier, action);
         r.before = before_snaps[idx].clone();
         r.after = after_snap;
         r.push_status = cp.push_status;
-        r.prev_target_oid = cp.prev_target_oid.clone();
+        r.prev_target_oid = remote_oids[idx]
+            .clone()
+            .or_else(|| cp.prev_target_oid.clone());
         r.new_target_oid = cp.new_target_oid.clone();
         r.merge_parents_count = cp.merge_parents_count;
         r.conflict_files = cp.conflict_files.clone();
         r.issues = cp.issues.clone();
         r.detail = match cp.push_status {
-            PushStatus::Pushed => Some(format!(
-                "pushed `{}` -> {}",
-                target_branches[idx], cp.remote
-            )),
-            PushStatus::RebasedAndPushed => Some(format!(
-                "rebased & pushed `{}` -> {}",
-                target_branches[idx], cp.remote
-            )),
+            PushStatus::Pushed => Some(format!("{} -> {}", target_branches[idx], cp.remote)),
+            PushStatus::RebasedAndPushed => {
+                Some(format!("{} -> {}", target_branches[idx], cp.remote))
+            }
             PushStatus::SkippedUpToDate => Some(format!(
                 "`{}` up to date with {}",
                 target_branches[idx], cp.remote
             )),
+            PushStatus::NotRequested if cp.state == RepoCheckpointState::Merged => {
+                Some("not started".to_string())
+            }
             _ => details[idx].clone(),
         };
         if let Some(raws) = push_outcome.raw_outputs_by_index.get(&idx) {
@@ -1039,7 +1593,14 @@ pub fn run_push<R: GitRunner + ?Sized>(
         reports.push(r);
     }
 
-    let (status, exit_code) = derive_overall_status(&reports, false);
+    let (status, exit_code) = if push_outcome.interrupted {
+        (OverallStatus::Failed, 130)
+    } else {
+        derive_overall_status(&reports, false)
+    };
+    let any_local_mutation = checkpoints
+        .iter()
+        .any(|c| c.rebased_on_push_retry || c.paused_in_rebase || c.switched_worktree);
     let checkpoint_meta = if push_outcome.paused_for_conflict {
         let cp_target = default_branch
             .or_else(|| target_branches.first().cloned())
@@ -1048,11 +1609,17 @@ pub fn run_push<R: GitRunner + ?Sized>(
             run_id: run_id.clone(),
             command: "push".to_string(),
             created_at_epoch_secs: current_epoch_secs(),
+            workspace_root: Some(loaded.workspace_root.clone()),
             status: OverallStatus::PausedForIntervention,
             resumable: true,
+            zero_mutation: false,
             source: String::new(),
             target: cp_target,
             push_intent: true,
+            push_confirmed: true,
+            set_upstream: opts.set_upstream,
+            no_fetch: false,
+            missing_branch: None,
             restore_policy: loaded.config.policies.restore,
             merge_strategy: loaded.config.policies.merge_strategy,
             no_worktree_merge: loaded.config.policies.no_worktree_merge,
@@ -1060,6 +1627,10 @@ pub fn run_push<R: GitRunner + ?Sized>(
             push_noop,
             tier_delay_secs: loaded.config.policies.tier_delay_secs,
             concurrency: loaded.config.policies.concurrency,
+            filter_profile: opts.filter.profile.clone(),
+            filter_repos: opts.filter.repos.clone(),
+            filter_exclude: opts.filter.exclude.clone(),
+            remaining_steps: Vec::new(),
             repos: checkpoints,
         };
         save_checkpoint(&loaded.workspace_root, &cp_state)?;
@@ -1067,6 +1638,93 @@ pub fn run_push<R: GitRunner + ?Sized>(
             path: checkpoint_relative_path(&run_id),
             resumable: true,
         })
+    } else if any_local_mutation {
+        // If a prior `merge` checkpoint in this workspace owned the pre-rebase merge commit(s),
+        // update its recorded target/rollback OIDs so `mgit abort` still rolls all the way back
+        // to the original pre-merge tip; otherwise persist this push run's checkpoint.
+        let mut updated_prior = None;
+        if let Ok(Some(mut prev_cp)) = load_latest_checkpoint_if_exists(&loaded.workspace_root)
+            && prev_cp.command != "push"
+            && prev_cp.workspace_root.as_deref() == Some(loaded.workspace_root.as_path())
+        {
+            let mut touched = false;
+            for c in &checkpoints {
+                if !c.rebased_on_push_retry && !c.paused_in_rebase {
+                    continue;
+                }
+                let Some(prev_oid) = c.prev_target_oid.as_deref() else {
+                    continue;
+                };
+                if let Some(prev_repo) = prev_cp.repos.iter_mut().find(|r| r.name == c.name)
+                    && (prev_repo.rollback_target_oid.as_deref() == Some(prev_oid)
+                        || prev_repo.new_target_oid.as_deref() == Some(prev_oid))
+                {
+                    if prev_repo.rollback_target_oid.as_deref() == Some(prev_oid) {
+                        prev_repo.rollback_target_oid = c.new_target_oid.clone();
+                    }
+                    prev_repo.new_target_oid = c.new_target_oid.clone();
+                    prev_repo.push_status = c.push_status;
+                    prev_repo.rebased_on_push_retry = true;
+                    if c.paused_in_rebase {
+                        prev_repo.paused_in_rebase = true;
+                        prev_repo.rebase_onto_oid = c.rebase_onto_oid.clone();
+                        prev_repo.execution_stage = RepoExecutionStage::InProgress;
+                    }
+                    touched = true;
+                }
+            }
+            if touched {
+                save_checkpoint(&loaded.workspace_root, &prev_cp)?;
+                updated_prior = Some(CheckpointMeta {
+                    path: checkpoint_relative_path(&prev_cp.run_id),
+                    resumable: prev_cp.resumable,
+                });
+            }
+        }
+        if updated_prior.is_some() {
+            updated_prior
+        } else {
+            let resumable = push_outcome.interrupted
+                || checkpoints
+                    .iter()
+                    .any(|c| c.paused_in_rebase || c.state == RepoCheckpointState::Failed);
+            let cp_target = default_branch
+                .or_else(|| target_branches.first().cloned())
+                .unwrap_or_default();
+            let cp_state = CheckpointState {
+                run_id: run_id.clone(),
+                command: "push".to_string(),
+                created_at_epoch_secs: current_epoch_secs(),
+                workspace_root: Some(loaded.workspace_root.clone()),
+                status,
+                resumable,
+                zero_mutation: false,
+                source: String::new(),
+                target: cp_target,
+                push_intent: true,
+                push_confirmed: true,
+                set_upstream: opts.set_upstream,
+                no_fetch: false,
+                missing_branch: None,
+                restore_policy: loaded.config.policies.restore,
+                merge_strategy: loaded.config.policies.merge_strategy,
+                no_worktree_merge: loaded.config.policies.no_worktree_merge,
+                rejected_push: loaded.config.policies.rejected_push,
+                push_noop,
+                tier_delay_secs: loaded.config.policies.tier_delay_secs,
+                concurrency: loaded.config.policies.concurrency,
+                filter_profile: opts.filter.profile.clone(),
+                filter_repos: opts.filter.repos.clone(),
+                filter_exclude: opts.filter.exclude.clone(),
+                remaining_steps: Vec::new(),
+                repos: checkpoints,
+            };
+            save_checkpoint(&loaded.workspace_root, &cp_state)?;
+            Some(CheckpointMeta {
+                path: checkpoint_relative_path(&run_id),
+                resumable,
+            })
+        }
     } else {
         None
     };

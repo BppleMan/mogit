@@ -3,8 +3,8 @@ use crate::concurrency::parallel_map;
 use crate::config::load_workspace_config;
 use crate::lock::WorkspaceLock;
 use crate::ops::{
-    RunnerRef, derive_overall_status, finish_report, generate_run_id, raw_from_git_output,
-    workspace_summary,
+    RunnerRef, derive_overall_status, emit_workspace_ready, finish_report, generate_run_id,
+    raw_from_git_output, repo_status_clean_mgit, workspace_summary,
 };
 use crate::ports::{CoreEvent, EventSink};
 use crate::report::{ExecutionReport, Issue, IssueCode, RepoAction, RepoReport, RepoSnap};
@@ -30,6 +30,14 @@ pub fn run_fetch<R: GitRunner + ?Sized>(
     runner: &R,
     sink: &dyn EventSink,
 ) -> Result<ExecutionReport, CoreError> {
+    if let Some(remote) = &opts.remote {
+        let trimmed = remote.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            return Err(CoreError::InvalidArguments {
+                detail: format!("invalid remote name `{remote}`"),
+            });
+        }
+    }
     let loaded = load_workspace_config(start_dir)?;
     let selected = select_repos(&loaded, &opts.filter)?;
 
@@ -42,6 +50,14 @@ pub fn run_fetch<R: GitRunner + ?Sized>(
 
     let run_id = generate_run_id();
     let ws_summary = workspace_summary(&loaded, &opts.filter);
+
+    emit_workspace_ready(
+        &selected,
+        &loaded.workspace_root,
+        loaded.config.policies.concurrency,
+        runner,
+        sink,
+    );
 
     sink.emit(CoreEvent::RunStarted {
         command: "fetch".to_string(),
@@ -82,7 +98,7 @@ pub fn run_fetch<R: GitRunner + ?Sized>(
             }
         };
 
-        let before_status = match git_repo.status() {
+        let before_status = match repo_status_clean_mgit(&git_repo, &loaded.workspace_root) {
             Ok(st) => st,
             Err(err) => {
                 report.action = RepoAction::Failed;
@@ -181,6 +197,15 @@ pub fn run_fetch<R: GitRunner + ?Sized>(
                                     ),
                                 ));
                             }
+                            Err(GitError::TargetBranchCheckedOut { repo: wt, .. }) => {
+                                report.issues.push(Issue::warning(
+                                    IssueCode::ActiveOperationInProgress,
+                                    format!(
+                                        "skipped fast-forward of `{branch}` because it is checked out in linked worktree `{}`",
+                                        wt.display()
+                                    ),
+                                ));
+                            }
                             Err(err) => {
                                 report.issues.push(Issue::warning(
                                     IssueCode::CommandFailed,
@@ -199,8 +224,7 @@ pub fn run_fetch<R: GitRunner + ?Sized>(
             }
         }
 
-        report.after = git_repo
-            .status()
+        report.after = repo_status_clean_mgit(&git_repo, &loaded.workspace_root)
             .ok()
             .map(|st| RepoSnap::from_worktree_status(&st))
             .or(Some(before_snap));

@@ -10,7 +10,7 @@ pub mod topology;
 pub use checkpoint::{
     CheckpointState, HistoryEntry, PlannedRepoAction, RepoCheckpoint, RepoCheckpointState,
     append_history, checkpoint_relative_path, has_active_resumable_run, load_checkpoint,
-    load_latest_checkpoint_if_exists, save_checkpoint,
+    load_latest_checkpoint_if_exists, resolve_checkpoint_repo_path, save_checkpoint,
 };
 pub use concurrency::parallel_map;
 pub use config::{
@@ -37,7 +37,7 @@ pub use ops::status::{StatusOptions, run_status};
 pub use ops::switch::{SwitchOptions, run_switch};
 pub use ports::{
     BranchChoice, CoreEvent, EventSink, InteractionError, InteractionProvider,
-    NonInteractiveProvider, NoopEventSink,
+    NonInteractiveProvider, NoopEventSink, RepoInitialSnap,
 };
 pub use report::{
     CheckpointMeta, CompareInfo, ExecutionReport, Issue, IssueCode, IssueSeverity, MergeMode,
@@ -59,6 +59,8 @@ pub enum CoreError {
     ConfigMigration { detail: String },
     #[error("workspace is locked at {}", lock_path.display())]
     WorkspaceLocked { lock_path: PathBuf },
+    #[error("last run `{run_id}` is paused; run `mgit resume` (or `mgit abort`)")]
+    RunPaused { run_id: String },
     #[error("invalid arguments: {detail}")]
     InvalidArguments { detail: String },
     #[error("checkpoint run not found: {run_id}")]

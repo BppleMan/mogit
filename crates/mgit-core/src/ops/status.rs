@@ -2,8 +2,8 @@ use crate::CoreError;
 use crate::concurrency::parallel_map;
 use crate::config::load_workspace_config;
 use crate::ops::{
-    RunnerRef, derive_overall_status, finish_report, generate_run_id, raw_from_git_output,
-    workspace_summary,
+    RunnerRef, derive_overall_status, emit_workspace_ready, finish_report, generate_run_id,
+    raw_from_git_output, repo_status_clean_mgit, workspace_summary,
 };
 use crate::ports::{CoreEvent, EventSink};
 use crate::report::{
@@ -32,6 +32,14 @@ pub fn run_status<R: GitRunner + ?Sized>(
     let selected = select_repos(&loaded, &opts.filter)?;
     let run_id = generate_run_id();
     let ws_summary = workspace_summary(&loaded, &opts.filter);
+
+    emit_workspace_ready(
+        &selected,
+        &loaded.workspace_root,
+        loaded.config.policies.concurrency,
+        runner,
+        sink,
+    );
 
     sink.emit(CoreEvent::RunStarted {
         command: "status".to_string(),
@@ -82,7 +90,7 @@ pub fn run_status<R: GitRunner + ?Sized>(
             }
         }
 
-        let status = match git_repo.status() {
+        let status = match repo_status_clean_mgit(&git_repo, &loaded.workspace_root) {
             Ok(st) => st,
             Err(err) => {
                 report.action = RepoAction::Failed;
@@ -150,12 +158,21 @@ pub fn run_status<R: GitRunner + ?Sized>(
     });
 
     let outcome = derive_overall_status(&repo_reports, false);
+    let mut top_issues = Vec::new();
+    if let Ok(Some(paused_run_id)) =
+        crate::checkpoint::has_active_resumable_run(&loaded.workspace_root)
+    {
+        top_issues.push(Issue::warning(
+            IssueCode::WorkspaceLocked,
+            format!("Last run ({paused_run_id}) is paused. Run: mgit resume (or mgit abort)"),
+        ));
+    }
     Ok(finish_report(
         "status",
         run_id,
         ws_summary,
         repo_reports,
-        Vec::new(),
+        top_issues,
         outcome,
         sink,
     ))

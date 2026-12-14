@@ -64,6 +64,7 @@ fn parse_leading_u32(raw: &str) -> Option<u32> {
 pub(crate) fn parse_status_porcelain_v2_z(stdout: &str) -> Result<WorktreeStatus, GitError> {
     let mut status = WorktreeStatus::default();
     let mut staged = BTreeSet::new();
+    let mut staged_deleted = BTreeSet::new();
     let mut unstaged = BTreeSet::new();
     let mut untracked = BTreeSet::new();
     let mut unmerged = BTreeSet::new();
@@ -124,6 +125,9 @@ pub(crate) fn parse_status_porcelain_v2_z(stdout: &str) -> Result<WorktreeStatus
             }
             let xy = parts[1];
             let path = parts[8];
+            if xy.starts_with('D') {
+                staged_deleted.insert(path.to_string());
+            }
             classify_xy(xy, path, &mut staged, &mut unstaged)?;
         } else if record.starts_with("2 ") {
             let parts: Vec<&str> = record.splitn(10, ' ').collect();
@@ -134,12 +138,17 @@ pub(crate) fn parse_status_porcelain_v2_z(stdout: &str) -> Result<WorktreeStatus
                 });
             }
             // Consume the extra NUL-terminated original path so it is not parsed as a new record.
-            let _orig_path = iter.next().ok_or_else(|| GitError::ParseError {
+            let orig_path = iter.next().ok_or_else(|| GitError::ParseError {
                 what: "status rename/copy entry",
                 detail: format!("missing original path token after {record:?}"),
             })?;
             let xy = parts[1];
             let path = parts[9];
+            if xy.contains('R') {
+                status
+                    .renamed_files
+                    .push((path.to_string(), orig_path.to_string()));
+            }
             classify_xy(xy, path, &mut staged, &mut unstaged)?;
         } else if record.starts_with("u ") {
             let parts: Vec<&str> = record.splitn(11, ' ').collect();
@@ -169,6 +178,7 @@ pub(crate) fn parse_status_porcelain_v2_z(stdout: &str) -> Result<WorktreeStatus
     dirty.extend(unmerged.iter().cloned());
 
     status.staged_files = staged.into_iter().collect();
+    status.staged_deleted_files = staged_deleted.into_iter().collect();
     status.unstaged_files = unstaged.into_iter().collect();
     status.untracked_files = untracked.into_iter().collect();
     status.unmerged_files = unmerged.into_iter().collect();

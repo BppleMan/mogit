@@ -1,8 +1,20 @@
-use crate::report::{ExecutionReport, RepoReport};
+use crate::report::{ExecutionReport, RepoReport, RepoSnap};
 use serde::{Deserialize, Serialize};
+
+/// Lightweight per-repository snapshot emitted at Frame 0 before interactive prompts
+/// or mutations begin, so the Top Board can lock all repository rows immediately.
+#[derive(Debug, Clone)]
+pub struct RepoInitialSnap {
+    pub name: String,
+    pub snap: Option<RepoSnap>,
+}
 
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
+    /// Emitted once at command startup (before interactive prompts) to paint Frame 0.
+    WorkspaceReady {
+        repos: Vec<RepoInitialSnap>,
+    },
     RunStarted {
         command: String,
         run_id: String,
@@ -12,13 +24,30 @@ pub enum CoreEvent {
         repo: String,
         phase: String,
     },
+    /// Emitted in interactive `merge` / `deploy` / `push` to immediately settle a single
+    /// repository row on the TTY Top Board without emitting a duplicate final event in JSONL.
+    RepoBoardUpdated(Box<RepoReport>),
+    /// Emitted in interactive `merge` when pre-mutation `merge-tree` predicts conflicts,
+    /// allowing the TUI Top Board to settle repo states before prompting to materialize.
+    PreConflictPreview(Vec<RepoReport>),
+    /// Emitted in interactive `merge` after local merges settle and before prompting to push.
+    PrePushPreview(Vec<RepoReport>),
     RepoFinished(Box<RepoReport>),
+    /// Concise bottom-zone log line (plan decisions, milestones, etc.).
+    Log(String),
     Warning(String),
     RunFinished(Box<ExecutionReport>),
 }
 
 pub trait EventSink: Send + Sync {
     fn emit(&self, event: CoreEvent);
+
+    /// Returns `true` only when the sink renders Frame-0 `WorkspaceReady` snapshots
+    /// (e.g. interactive TTY Top-Board). Machine/JSON/plain sinks return `false` by default
+    /// to avoid redundant pre-command repository scans.
+    fn wants_workspace_ready(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -34,6 +63,8 @@ pub enum InteractionError {
     NonInteractiveRequired { prompt: String },
     #[error("operation cancelled by user")]
     Cancelled,
+    #[error("operation interrupted")]
+    Interrupted,
     #[error("interaction failed: {0}")]
     Failed(String),
 }

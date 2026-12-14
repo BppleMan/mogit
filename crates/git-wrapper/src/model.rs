@@ -75,10 +75,14 @@ pub struct WorktreeStatus {
     pub ahead: usize,
     pub behind: usize,
     pub staged_files: Vec<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub staged_deleted_files: Vec<String>,
     pub unstaged_files: Vec<String>,
     pub untracked_files: Vec<String>,
     pub unmerged_files: Vec<String>,
     pub dirty_files: Vec<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub renamed_files: Vec<(String, String)>,
     pub in_progress: Option<InProgressOp>,
 }
 
@@ -88,6 +92,12 @@ impl WorktreeStatus {
             || !self.staged_files.is_empty()
             || !self.unstaged_files.is_empty()
             || !self.untracked_files.is_empty()
+            || !self.unmerged_files.is_empty()
+    }
+
+    pub fn has_tracked_changes(&self) -> bool {
+        !self.staged_files.is_empty()
+            || !self.unstaged_files.is_empty()
             || !self.unmerged_files.is_empty()
     }
 }

@@ -35,6 +35,9 @@ pub fn run_config_migrate(
                 .into_owned()
         },
         profile: migration.config.workspace.default_profile.clone(),
+        repos: Vec::new(),
+        exclude: Vec::new(),
+        push_hint_repos: None,
     };
 
     sink.emit(CoreEvent::RunStarted {
@@ -51,24 +54,34 @@ pub fn run_config_migrate(
         RepoAction::Planned
     };
 
+    let rel_target = migration
+        .target_path
+        .strip_prefix(&migration.workspace_root)
+        .unwrap_or(&migration.target_path)
+        .display()
+        .to_string();
+    let rel_backup = migration
+        .backup_path
+        .as_ref()
+        .map(|p| {
+            p.strip_prefix(&migration.workspace_root)
+                .unwrap_or(p)
+                .display()
+                .to_string()
+        })
+        .unwrap_or_default();
+
     let detail = if migration.already_v5 {
-        "workspace config is already V5 (.mgit/config.toml)".to_string()
+        "already V5 (.mgit/config.toml)".to_string()
     } else if migration.wrote_files {
         format!(
             "migrated {} -> {} (backup: {})",
-            migration.source_version,
-            migration.target_path.display(),
-            migration
-                .backup_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
+            migration.source_version, rel_target, rel_backup
         )
     } else {
         format!(
-            "preview migration {} -> {} (dry-run; pass --write to apply)",
-            migration.source_version,
-            migration.target_path.display()
+            "preview {} -> {} (pass --write to apply)",
+            migration.source_version, rel_target
         )
     };
 

@@ -3,7 +3,7 @@ use crate::config::{
     CONFIG_V5_VERSION, ConfigV5, PoliciesConfig, ProfileConfig, RepoConfig, StateConfig,
     WorkspaceConfig, derive_unique_repo_name, save_v5_atomic,
 };
-use crate::ops::{RunnerRef, finish_report, generate_run_id};
+use crate::ops::{RunnerRef, finish_report, generate_run_id, repo_status_clean_mgit};
 use crate::ports::{CoreEvent, EventSink};
 use crate::report::{
     ExecutionReport, OverallStatus, RepoAction, RepoReport, RepoSnap, WorkspaceSummary,
@@ -117,8 +117,7 @@ pub fn run_init<R: GitRunner + ?Sized>(
             }
         }
 
-        let snap = git_repo
-            .status()
+        let snap = repo_status_clean_mgit(git_repo, &root)
             .ok()
             .map(|st| RepoSnap::from_worktree_status(&st));
 
@@ -217,6 +216,9 @@ pub fn run_init<R: GitRunner + ?Sized>(
         root,
         config_source: ".mgit/config.toml".to_string(),
         profile: "default".to_string(),
+        repos: Vec::new(),
+        exclude: Vec::new(),
+        push_hint_repos: None,
     };
 
     let status = if opts.dry_run {

@@ -58,6 +58,9 @@ impl JsonEnvelope {
                 root: workspace_root,
                 config_source: String::new(),
                 profile: profile.unwrap_or_else(|| "default".to_string()),
+                repos: Vec::new(),
+                exclude: Vec::new(),
+                push_hint_repos: None,
             },
             summary: SummaryCounts::default(),
             repos: Vec::new(),
@@ -136,7 +139,13 @@ impl JsonlEventSink {
 impl EventSink for JsonlEventSink {
     fn emit(&self, event: CoreEvent) {
         match event {
-            CoreEvent::RunStarted { .. } | CoreEvent::RepoProgress { .. } => {}
+            CoreEvent::WorkspaceReady { .. }
+            | CoreEvent::RunStarted { .. }
+            | CoreEvent::RepoProgress { .. }
+            | CoreEvent::RepoBoardUpdated(_)
+            | CoreEvent::PreConflictPreview(_)
+            | CoreEvent::PrePushPreview(_)
+            | CoreEvent::Log(_) => {}
             CoreEvent::RepoFinished(report) => {
                 let record = JsonlRecord::RepoFinished {
                     schema_version: SCHEMA_VERSION,
@@ -193,6 +202,10 @@ pub fn strip_ansi(input: &str) -> String {
                             break;
                         }
                     }
+                }
+                Some('(' | ')' | '*' | '+' | '-' | '.' | '/') => {
+                    chars.next();
+                    chars.next();
                 }
                 Some(_) => {
                     chars.next();
@@ -256,6 +269,9 @@ mod tests {
                 root: PathBuf::from("/ws"),
                 config_source: ".mgit/config.toml".to_string(),
                 profile: "default".to_string(),
+                repos: Vec::new(),
+                exclude: Vec::new(),
+                push_hint_repos: None,
             },
             summary: SummaryCounts::from_repos(&[repo]),
             repos: Vec::new(),

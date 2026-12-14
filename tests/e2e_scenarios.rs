@@ -115,9 +115,7 @@ fn scenario_01_zero_checkout_merge_while_dirty_on_feature() {
 
     let (code, json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "master", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "master", "--to", "prod", "--json"],
     );
     assert_eq!(code, 0);
     assert_eq!(json["status"], "succeeded");
@@ -168,9 +166,7 @@ fn scenario_02_head_equals_target_worktree_fallback() {
 
     let (code, json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "master", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "master", "--to", "prod", "--json"],
     );
     assert_eq!(code, 0);
     assert_eq!(json["status"], "succeeded");
@@ -223,12 +219,11 @@ fn scenario_03_partial_repo_missing_source_branch_skip_and_fail() {
     let (fail_code, fail_json) = run_mgit_json(
         ws.root(),
         &[
-            "merge",
+            "deploy",
             "--from",
             "feature/x",
             "--to",
             "prod",
-            "--push",
             "--missing-branch",
             "fail",
             "--json",
@@ -248,15 +243,7 @@ fn scenario_03_partial_repo_missing_source_branch_skip_and_fail() {
     // 2. Default `skip` -> exit 0, 2 merged & pushed, 3 skipped & NOT pushed
     let (skip_code, skip_json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge",
-            "--from",
-            "feature/x",
-            "--to",
-            "prod",
-            "--push",
-            "--json",
-        ],
+        &["deploy", "--from", "feature/x", "--to", "prod", "--json"],
     );
     assert_eq!(skip_code, 0);
     assert_eq!(skip_json["summary"]["succeeded"], 2);
@@ -307,9 +294,7 @@ fn scenario_04_already_merged_skip_and_not_pushed() {
 
     let (code, json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "feature", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "feature", "--to", "prod", "--json"],
     );
     assert_eq!(code, 0);
     assert_eq!(json["summary"]["skipped"], 1);
@@ -339,9 +324,7 @@ fn scenario_05_unrelated_histories_exit_3_zero_mutations() {
 
     let (code, json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "orphan-x", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "orphan-x", "--to", "prod", "--json"],
     );
     assert_eq!(code, 3);
     assert_eq!(json["status"], "blocked");
@@ -385,9 +368,7 @@ fn scenario_06_cherry_pick_content_equivalence_clean_no_tree_change() {
     // 1. Default `no_tree_change = "warn_skip"` -> exit 0, skipped with warning, NOT pushed
     let (code, json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "feature", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "feature", "--to", "prod", "--json"],
     );
     assert_eq!(code, 0);
     let r = find_repo(&json, "alpha");
@@ -410,9 +391,7 @@ fn scenario_06_cherry_pick_content_equivalence_clean_no_tree_change() {
     .expect("write fail policy");
     let (fail_code, fail_json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "feature", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "feature", "--to", "prod", "--json"],
     );
     assert_eq!(fail_code, 3);
     assert_eq!(fail_json["status"], "blocked");
@@ -432,9 +411,7 @@ fn scenario_06_cherry_pick_content_equivalence_clean_no_tree_change() {
     .expect("write merge policy");
     let (merge_code, merge_json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "feature", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "feature", "--to", "prod", "--json"],
     );
     assert_eq!(merge_code, 0);
     let r_merge = find_repo(&merge_json, "alpha");
@@ -486,9 +463,7 @@ fn scenario_07_predicted_conflict_halts_pre_mutation_exit_2() {
 
     let (code, json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "master", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "master", "--to", "prod", "--json"],
     );
     assert_eq!(code, 2);
     assert_eq!(json["status"], "paused_for_intervention");
@@ -554,12 +529,11 @@ fn scenario_08_materialize_conflict_and_resume_restores_branch() {
     let (code, json) = run_mgit_json(
         ws.root(),
         &[
-            "merge",
+            "deploy",
             "--from",
             "master",
             "--to",
             "prod",
-            "--push",
             "--materialize-conflicts",
             "--json",
         ],
@@ -658,7 +632,6 @@ fn scenario_09_abort_safety_and_already_pushed_protection() {
                 "master",
                 "--to",
                 "prod",
-                "--no-push",
                 "--materialize-conflicts",
                 "--json",
             ],
@@ -778,16 +751,15 @@ used_branches = []
         )
         .expect("advance remote");
 
-        // Merge with --no-fetch so r1 pushes (tier 0) and r2 hits NonFastForward -> RebaseConflict (tier 1)
+        // Deploy with --no-fetch so r1 pushes (tier 0) and r2 hits NonFastForward -> RebaseConflict (tier 1)
         let (m_code, m_json) = run_mgit_json(
             ws.root(),
             &[
-                "merge",
+                "deploy",
                 "--from",
                 "master",
                 "--to",
                 "prod",
-                "--push",
                 "--no-fetch",
                 "--json",
             ],
@@ -899,18 +871,10 @@ used_branches = []
     let app_remote_before =
         bare_rev_parse(ws.bare_remote_path("app").expect("bare"), "refs/heads/prod");
 
-    // Step 1: merge --no-push
+    // Step 1: local-only `merge`
     let (m_code, m_json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge",
-            "--from",
-            "master",
-            "--to",
-            "prod",
-            "--no-push",
-            "--json",
-        ],
+        &["merge", "--from", "master", "--to", "prod", "--json"],
     );
     assert_eq!(m_code, 0);
     let base_local = ws
@@ -954,8 +918,8 @@ used_branches = []
         app_remote_before
     );
 
-    // Step 2: standalone `mgit push --jsonl` verifies real-time ascending tier execution order + JSON envelope
-    let p_out = run_mgit(ws.root(), &["push", "--jsonl"]);
+    // Step 2: standalone `mgit push --branch prod --jsonl` verifies real-time ascending tier execution order + JSON envelope
+    let p_out = run_mgit(ws.root(), &["push", "--branch", "prod", "--jsonl"]);
     assert_eq!(p_out.exit_code, 0, "stderr: {}", p_out.stderr);
     let p_stdout = p_out.stdout;
     assert!(!p_stdout.contains('\x1b'));
@@ -1026,12 +990,11 @@ fn scenario_11_push_non_fast_forward_rebase_merges_once_recovery() {
     let (code, json) = run_mgit_json(
         ws.root(),
         &[
-            "merge",
+            "deploy",
             "--from",
             "master",
             "--to",
             "prod",
-            "--push",
             "--no-fetch",
             "--json",
         ],
@@ -1205,9 +1168,7 @@ fn scenario_14_workspace_lock_contention_exits_5_json() {
     // Spawn real mgit child process while parent holds OS lock
     let (code, json) = run_mgit_json(
         ws.root(),
-        &[
-            "merge", "--from", "master", "--to", "prod", "--push", "--json",
-        ],
+        &["deploy", "--from", "master", "--to", "prod", "--json"],
     );
     assert_eq!(code, 5);
     assert_eq!(json["status"], "failed");
@@ -1316,15 +1277,7 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
         .expect("p");
     let (c, j) = run_mgit_json(
         ws.root(),
-        &[
-            "merge",
-            "--from",
-            "master",
-            "--to",
-            "prod",
-            "--no-push",
-            "--json",
-        ],
+        &["merge", "--from", "master", "--to", "prod", "--json"],
     );
     assert_eq!(c, 0);
     assert_eq!(j["command"], "merge");
@@ -1374,7 +1327,6 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
             "--to",
             "prod",
             "--materialize-conflicts",
-            "--no-push",
             "--json",
         ],
     );
@@ -1472,4 +1424,1737 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
     let last: Value = serde_json::from_str(lines.last().expect("last")).expect("last json");
     assert_eq!(last["event"], "run_finished");
     assert_eq!(last["envelope"]["exit_code"], 0);
+}
+
+#[test]
+fn resume_and_abort_cli_dry_run_e2e() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["r1", "r2"])
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master", "prod"])
+        .expect("write v5");
+
+    for name in ["r1", "r2"] {
+        setup_branch_pair(&ws, name, "prod");
+    }
+
+    // r1: clean commit on master -> pushed to origin/master, checked out on feature.
+    let r1 = ws.repo("r1").expect("r1");
+    r1.commit_file("r1.txt", "clean change\n", "feat r1")
+        .expect("r1 commit");
+    r1.push("origin", "master").expect("push r1 master");
+    r1.checkout_new_branch("feature").expect("r1 feature");
+
+    // r2: conflicting shared.txt between prod and master, both pushed to origin, checked out on feature.
+    let r2 = ws.repo("r2").expect("r2");
+    r2.checkout("prod").expect("r2 prod");
+    r2.commit_file("shared.txt", "prod line\n", "prod shared")
+        .expect("r2 prod commit");
+    r2.push("origin", "prod").expect("push r2 prod");
+    r2.checkout("master").expect("r2 master");
+    r2.commit_file("shared.txt", "master line\n", "master shared")
+        .expect("r2 master commit");
+    r2.push("origin", "master").expect("push r2 master");
+    r2.checkout_new_branch("feature").expect("r2 feature");
+
+    let (m_code, _m_json) = run_mgit_json(
+        ws.root(),
+        &[
+            "deploy",
+            "--from",
+            "master",
+            "--to",
+            "prod",
+            "--materialize-conflicts",
+            "--json",
+        ],
+    );
+    assert_eq!(m_code, 2);
+
+    let r1_bare = ws.bare_remote_path("r1").expect("r1 bare");
+    let r2_bare = ws.bare_remote_path("r2").expect("r2 bare");
+    let r1_remote_before = bare_rev_parse(r1_bare, "refs/heads/prod");
+    let r2_remote_before = bare_rev_parse(r2_bare, "refs/heads/prod");
+    let r2_prod_before = r2.rev_parse("HEAD").expect("r2 head before");
+
+    // 1. `abort --dry-run --json` must be read-only and keep MERGE_HEAD + resumable checkpoint.
+    let (a_code, a_json) = run_mgit_json(ws.root(), &["abort", "--dry-run", "--json"]);
+    assert_eq!(a_code, 0);
+    assert_eq!(a_json["status"], "planned");
+    assert_eq!(
+        r2.current_branch().expect("r2 branch").as_deref(),
+        Some("prod")
+    );
+    let r2_gw = GitRepo::open(r2.path(), ProcessGitRunner).expect("open r2");
+    assert_eq!(
+        r2_gw.status().expect("r2 status").in_progress,
+        Some(InProgressOp::Merging)
+    );
+    let latest_after_abort: Value = serde_json::from_str(
+        &fs::read_to_string(ws.root().join(".mgit/runs/latest.json")).expect("read latest.json"),
+    )
+    .expect("parse latest.json");
+    assert_eq!(latest_after_abort["resumable"], true);
+
+    // 2. Resolve shared.txt in r2, then `resume --dry-run --json` must not commit or push.
+    r2.write_file("shared.txt", "resolved\n").expect("write");
+    r2.stage(&["shared.txt"]).expect("stage");
+
+    let (r_code, r_json) = run_mgit_json(ws.root(), &["resume", "--dry-run", "--json"]);
+    assert_eq!(r_code, 0);
+    assert_eq!(r_json["status"], "planned");
+    assert_eq!(bare_rev_parse(r1_bare, "refs/heads/prod"), r1_remote_before);
+    assert_eq!(bare_rev_parse(r2_bare, "refs/heads/prod"), r2_remote_before);
+    assert_eq!(r2.rev_parse("HEAD").expect("r2 head after"), r2_prod_before);
+    assert_eq!(
+        r2_gw.status().expect("r2 status after").in_progress,
+        Some(InProgressOp::Merging)
+    );
+    let latest_after_resume: Value = serde_json::from_str(
+        &fs::read_to_string(ws.root().join(".mgit/runs/latest.json")).expect("read latest.json"),
+    )
+    .expect("parse latest.json");
+    assert_eq!(latest_after_resume["resumable"], true);
+}
+
+#[test]
+fn finding_3_sigint_waits_for_git_halts_next_tier_and_exits_130() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let ws = MockWorkspace::builder()
+        .with_repos(["tier0", "tier1"])
+        .build()
+        .expect("build ws");
+    ws.write_config_v5(
+        r#"version = 5
+
+[workspace]
+default_profile = "default"
+default_remote = "origin"
+main = "master"
+protected = ["master", "prod"]
+
+[policies]
+missing_branch = "skip"
+dirty_worktree = "fail"
+merge_strategy = "no_ff"
+no_worktree_merge = true
+no_tree_change = "warn_skip"
+push_noop = "only_if_ahead"
+rejected_push = "rebase_merges_once"
+merge_editor = "none"
+restore = "original"
+concurrency = 2
+
+[[repos]]
+name = "tier0"
+path = "tier0"
+tags = ["default"]
+push_tier = 0
+
+[[repos]]
+name = "tier1"
+path = "tier1"
+tags = ["default"]
+push_tier = 1
+depends_on = ["tier0"]
+
+[profiles.default]
+include_tags = ["default"]
+
+[state]
+used_branches = []
+"#,
+    )
+    .expect("v5");
+
+    for name in ["tier0", "tier1"] {
+        setup_branch_pair(&ws, name, "prod");
+        let r = ws.repo(name).expect("repo");
+        r.commit_file(format!("{name}.txt"), "v1\n", "feat")
+            .expect("commit");
+        r.push("origin", "master").expect("push master");
+        r.checkout_new_branch("feature").expect("feature");
+    }
+
+    let tier1_remote_before = bare_rev_parse(
+        ws.bare_remote_path("tier1").expect("bare"),
+        "refs/heads/prod",
+    );
+
+    let marker = ws.root().join("tier0_hook_started");
+    let hook = ws
+        .bare_remote_path("tier0")
+        .expect("bare")
+        .join("hooks/pre-receive");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\nsleep 2\nexit 0\n", marker.display()),
+    )
+    .expect("write hook");
+    let mut perms = fs::metadata(&hook).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&hook, perms).expect("chmod");
+
+    let child = Command::new(MGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args([
+            "deploy",
+            "--from",
+            "master",
+            "--to",
+            "prod",
+            "-y",
+            "--non-interactive",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn mgit deploy");
+
+    // Wait until tier0's pre-receive hook is actively running.
+    let wait_start = Instant::now();
+    while !marker.exists() {
+        assert!(
+            wait_start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for tier0 pre-receive hook marker"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // Send SIGINT directly to `mgit`.
+    let kill_status = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("send SIGINT");
+    assert!(kill_status.success());
+
+    let output = child.wait_with_output().expect("wait mgit");
+    #[cfg(unix)]
+    let terminated_by_sigint = {
+        use std::os::unix::process::ExitStatusExt;
+        output.status.signal() == Some(2) || output.status.code() == Some(130)
+    };
+    #[cfg(not(unix))]
+    let terminated_by_sigint = output.status.code() == Some(130);
+    assert!(
+        terminated_by_sigint,
+        "expected SIGINT termination (signal 2 / exit 130); status={:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        bare_rev_parse(
+            ws.bare_remote_path("tier1").expect("bare"),
+            "refs/heads/prod"
+        ),
+        tier1_remote_before,
+        "tier1 MUST NOT be pushed after SIGINT during tier0 push"
+    );
+}
+
+#[test]
+fn finding_15_exec_preserves_duplicate_and_blank_lines_e2e() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["alpha"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master"])
+        .expect("v5");
+
+    let res = run_mgit(
+        ws.root(),
+        &[
+            "exec",
+            "--shell",
+            "--non-interactive",
+            "--",
+            "printf 'hi\\nhi\\n\\ndone\\n'",
+        ],
+    );
+    assert_eq!(res.exit_code, 0, "stderr: {}", res.stderr);
+    assert!(
+        res.stdout.contains("    hi\n    hi\n\n    done\n"),
+        "expected duplicate and blank lines preserved verbatim, got:\n{:?}",
+        res.stdout
+    );
+}
+
+#[test]
+fn cli_bare_mgit_and_help_pages_are_clean_and_documented() {
+    let bare = Command::new(MGIT_BIN).output().expect("run bare mgit");
+    let bare_stdout = String::from_utf8(bare.stdout).expect("utf8");
+    let bare_stderr = String::from_utf8(bare.stderr).expect("utf8");
+    assert_eq!(bare.status.code(), Some(0), "stderr: {bare_stderr}");
+    assert!(
+        bare_stdout.contains("Usage: mgit"),
+        "bare stdout:\n{bare_stdout}"
+    );
+    assert!(
+        !bare_stdout.contains("✗ error:") && !bare_stderr.contains("✗ error:"),
+        "bare mgit must not print error prefix; stdout:\n{bare_stdout}\nstderr:\n{bare_stderr}"
+    );
+
+    let merge_help = Command::new(MGIT_BIN)
+        .args(["merge", "--help"])
+        .output()
+        .expect("merge --help");
+    let merge_out = String::from_utf8(merge_help.stdout).expect("utf8");
+    assert_eq!(merge_help.status.code(), Some(0));
+    assert!(
+        merge_out.contains("never pushes"),
+        "merge help:\n{merge_out}"
+    );
+    assert!(
+        !merge_out.contains("--push") && !merge_out.contains("--no-push"),
+        "merge --help must not advertise --push/--no-push:\n{merge_out}"
+    );
+
+    let deploy_help = Command::new(MGIT_BIN)
+        .args(["deploy", "--help"])
+        .output()
+        .expect("deploy --help");
+    let deploy_out = String::from_utf8(deploy_help.stdout).expect("utf8");
+    assert_eq!(deploy_help.status.code(), Some(0));
+    assert!(
+        deploy_out.contains("push_tier") && deploy_out.contains("--from"),
+        "deploy help:\n{deploy_out}"
+    );
+}
+
+#[test]
+fn round2_finding_2_sigint_aborts_parent_shell_loop_before_next_deploy_step() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let ws = MockWorkspace::builder()
+        .with_repos(["api"])
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master", "test", "prod"])
+        .expect("v5");
+    setup_branch_pair(&ws, "api", "test");
+    setup_branch_pair(&ws, "api", "prod");
+    let api = ws.repo("api").expect("api");
+    api.commit_file("f.txt", "feat\n", "feat").expect("commit");
+    api.push("origin", "master").expect("push master");
+    api.checkout_new_branch("feature").expect("feature");
+
+    let prod_remote_before =
+        bare_rev_parse(ws.bare_remote_path("api").expect("bare"), "refs/heads/prod");
+
+    let marker = ws.root().join("hook_started");
+    let hook = ws
+        .bare_remote_path("api")
+        .expect("bare")
+        .join("hooks/pre-receive");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\nsleep 2\nexit 0\n", marker.display()),
+    )
+    .expect("write hook");
+    let mut perms = fs::metadata(&hook).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&hook, perms).expect("chmod");
+
+    // Run a real `bash` loop deploying `test` then `prod` in its own process group,
+    // and send SIGINT to the process group when `test` starts pushing!
+    let mut sh_cmd = Command::new("bash");
+    sh_cmd
+        .args([
+            "-c",
+            "for t in test prod; do \"$1\" -C \"$2\" deploy --from master --to \"$t\" -y --non-interactive; done",
+            "bash",
+            MGIT_BIN,
+            ws.root().to_str().expect("ws utf8"),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        sh_cmd.process_group(0);
+    }
+    let sh_child = sh_cmd.spawn().expect("spawn bash loop");
+    let pgid = sh_child.id();
+
+    let wait_start = Instant::now();
+    while !marker.exists() {
+        assert!(
+            wait_start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for pre-receive hook"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // Send SIGINT to bash + mgit process group (simulating terminal Ctrl-C).
+    let kill_status = Command::new("kill")
+        .args(["-INT", &format!("-{pgid}")])
+        .status()
+        .expect("send SIGINT to pgrp");
+    assert!(kill_status.success());
+
+    let _output = sh_child.wait_with_output().expect("wait bash");
+    // Because mgit re-raises SIGINT via WCE, bash MUST abort the `for` loop and NEVER push `prod`!
+    assert_eq!(
+        bare_rev_parse(ws.bare_remote_path("api").expect("bare"), "refs/heads/prod"),
+        prod_remote_before,
+        "bash loop continued to `prod` after SIGINT!"
+    );
+}
+
+#[test]
+fn round2_findings_4_and_11_empty_repos_cli_fails_and_docs_match_v5_cli() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["api"])
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master", "prod"])
+        .expect("v5");
+    setup_branch_pair(&ws, "api", "prod");
+
+    let (code, json) = run_mgit_json(
+        ws.root(),
+        &[
+            "deploy", "--from", "master", "--to", "prod", "-y", "--repos", "", "--json",
+        ],
+    );
+    assert_eq!(code, 4, "empty --repos must exit 4: {json}");
+    assert_eq!(json["issues"][0]["code"], "invalid_arguments");
+
+    // Verify docs contain zero outdated `merge ... --no-push` commands.
+    for rel in [
+        "docs/spec/dev-journal.md",
+        "docs/guide.md",
+        "docs/spec/milestones.md",
+    ] {
+        let content =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).expect("read doc");
+        assert!(
+            !content.contains("--no-push"),
+            "{rel} still contains obsolete `--no-push` flag"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn double_sigint_waits_on_first_and_force_kills_process_group_on_second() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    fn wait_for_pid_file(path: &Path) -> String {
+        let start = Instant::now();
+        loop {
+            if let Ok(content) = fs::read_to_string(path) {
+                let trimmed = content.trim();
+                if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                    return trimmed.to_string();
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for pid file {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn assert_pid_dead(pid: &str) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1000) {
+            let alive = Command::new("kill")
+                .args(["-0", pid])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !alive {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = Command::new("kill").args(["-9", pid]).status();
+        panic!("grandchild process {pid} survived second SIGINT force-kill");
+    }
+
+    // Case A: `git push` itself traps/ignores SIGINT (simulating a stuck or non-interruptible git
+    // subprocess holding a child process open). Put a tiny `git` shim ahead of real `git` on PATH
+    // that delegates all commands except `push` to real git.
+    let real_git = String::from_utf8(
+        Command::new("which")
+            .arg("git")
+            .output()
+            .expect("which git")
+            .stdout,
+    )
+    .expect("utf8 git path")
+    .trim()
+    .to_string();
+
+    let ws = MockWorkspace::builder()
+        .with_repos(["api"])
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master", "prod"])
+        .expect("v5");
+    setup_branch_pair(&ws, "api", "prod");
+    let api = ws.repo("api").expect("api");
+    api.commit_file("a.txt", "feat\n", "feat").expect("commit");
+    api.push("origin", "master").expect("push master");
+
+    let git_sleep_pid_file = ws.root().join("git_sleep.pid");
+    let shim_dir = ws.root().join(".test-bin");
+    fs::create_dir_all(&shim_dir).expect("mkdir shim_dir");
+    let git_shim = shim_dir.join("git");
+    fs::write(
+        &git_shim,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"push\" ]; then\n    trap '' INT\n    sleep 30 &\n    spid=$!\n    echo \"$spid\" > '{}'\n    wait \"$spid\"\n    exit 0\n  fi\ndone\nexec '{}' \"$@\"\n",
+            git_sleep_pid_file.display(),
+            real_git
+        ),
+    )
+    .expect("write git shim");
+    let mut perms = fs::metadata(&git_shim).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&git_shim, perms).expect("chmod");
+
+    let orig_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut new_path = std::ffi::OsString::from(shim_dir.as_os_str());
+    new_path.push(":");
+    new_path.push(orig_path);
+
+    let mut deploy_child = Command::new(MGIT_BIN)
+        .env("PATH", &new_path)
+        .arg("-C")
+        .arg(ws.root())
+        .args([
+            "deploy",
+            "--from",
+            "master",
+            "--to",
+            "prod",
+            "-y",
+            "--non-interactive",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn deploy");
+
+    let git_sleep_pid = wait_for_pid_file(&git_sleep_pid_file);
+
+    // 1st SIGINT: mgit forwards SIGINT once and cooperatively blocks waiting for git.
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &deploy_child.id().to_string()])
+            .status()
+            .expect("1st SIGINT")
+            .success()
+    );
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        deploy_child.try_wait().expect("try_wait").is_none(),
+        "1st SIGINT must not force-kill git; mgit should wait cooperatively"
+    );
+
+    // 2nd SIGINT: mgit immediately SIGKILLs git's process group and exits via SIGINT.
+    let force_start = Instant::now();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &deploy_child.id().to_string()])
+            .status()
+            .expect("2nd SIGINT")
+            .success()
+    );
+    let deploy_out = deploy_child.wait_with_output().expect("wait deploy");
+    assert!(
+        force_start.elapsed() < Duration::from_secs(3),
+        "2nd SIGINT took too long ({:?})",
+        force_start.elapsed()
+    );
+    assert!(
+        deploy_out.status.signal() == Some(2) || deploy_out.status.code() == Some(130),
+        "expected SIGINT exit, got {:?}",
+        deploy_out.status
+    );
+    assert_pid_dead(&git_sleep_pid);
+
+    // Case B: `mgit exec` shell command ignores SIGINT.
+    let exec_sleep_pid_file = ws.root().join("exec_sleep.pid");
+    let exec_script = format!(
+        "trap '' INT; sleep 30 & spid=$!; echo \"$spid\" > '{}'; wait \"$spid\"",
+        exec_sleep_pid_file.display()
+    );
+    let mut exec_child = Command::new(MGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args(["exec", "--shell", "--non-interactive", "--", &exec_script])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn exec");
+
+    let exec_sleep_pid = wait_for_pid_file(&exec_sleep_pid_file);
+
+    // 1st SIGINT: waits cooperatively.
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &exec_child.id().to_string()])
+            .status()
+            .expect("1st SIGINT exec")
+            .success()
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        exec_child.try_wait().expect("try_wait exec").is_none(),
+        "1st SIGINT must not force-kill exec child"
+    );
+
+    // 2nd SIGINT: immediately SIGKILLs exec process group and exits via SIGINT.
+    let exec_force_start = Instant::now();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &exec_child.id().to_string()])
+            .status()
+            .expect("2nd SIGINT exec")
+            .success()
+    );
+    let exec_out = exec_child.wait_with_output().expect("wait exec");
+    assert!(
+        exec_force_start.elapsed() < Duration::from_secs(3),
+        "2nd SIGINT on exec took too long ({:?})",
+        exec_force_start.elapsed()
+    );
+    assert!(
+        exec_out.status.signal() == Some(2) || exec_out.status.code() == Some(130),
+        "expected SIGINT exit for exec, got {:?}",
+        exec_out.status
+    );
+    assert_pid_dead(&exec_sleep_pid);
+}
+
+#[cfg(unix)]
+#[test]
+fn round3_p1_4_second_sigint_kills_surviving_grandchild_after_leader_exits_and_pre_push_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    fn wait_pid(path: &Path) -> String {
+        let start = Instant::now();
+        loop {
+            if let Ok(raw) = fs::read_to_string(path) {
+                let s = raw.trim();
+                if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+                    return s.to_string();
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn assert_dead(pid: &str) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1200) {
+            let alive = Command::new("kill")
+                .args(["-0", pid])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !alive {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = Command::new("kill").args(["-9", pid]).status();
+        panic!("grandchild process {pid} survived 2nd SIGINT after leader exited");
+    }
+
+    let ws = MockWorkspace::builder()
+        .with_repos(["api"])
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master", "prod"])
+        .expect("v5");
+    setup_branch_pair(&ws, "api", "prod");
+    let api = ws.repo("api").expect("api");
+    api.commit_file("a.txt", "feat\n", "feat").expect("commit");
+    api.push("origin", "master").expect("push master");
+
+    // Case A: `mgit exec` direct shell leader exits on 1st SIGINT while grandchild ignores SIGINT.
+    let exec_pid_file = ws.root().join("leader_exit_exec.pid");
+    let script = format!(
+        "trap 'exit 130' INT; (trap '' INT; sleep 30 & echo $! > '{}'; wait) & wait",
+        exec_pid_file.display()
+    );
+    let exec_child = Command::new(MGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args(["exec", "--shell", "--non-interactive", "--", &script])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn exec");
+    let exec_gpid = wait_pid(&exec_pid_file);
+
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &exec_child.id().to_string()])
+            .status()
+            .expect("1st SIGINT")
+            .success()
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &exec_child.id().to_string()])
+            .status()
+            .expect("2nd SIGINT")
+            .success()
+    );
+    let exec_out = exec_child.wait_with_output().expect("wait exec");
+    assert!(
+        exec_out.status.signal() == Some(2) || exec_out.status.code() == Some(130),
+        "exec exit: {:?}",
+        exec_out.status
+    );
+    assert_dead(&exec_gpid);
+
+    // Case B: real `git push` whose `pre-push` hook spawns a SIGINT-ignoring child while `git push`
+    // exits on 1st SIGINT.
+    let hook_pid_file = ws.root().join("pre_push_grandchild.pid");
+    let pre_push = api.path().join(".git/hooks/pre-push");
+    fs::write(
+        &pre_push,
+        format!(
+            "#!/bin/sh\ntrap '' INT\nsleep 30 &\necho $! > '{}'\nwait\n",
+            hook_pid_file.display()
+        ),
+    )
+    .expect("write pre-push");
+    let mut perms = fs::metadata(&pre_push).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&pre_push, perms).expect("chmod");
+
+    let deploy_child = Command::new(MGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args([
+            "deploy",
+            "--from",
+            "master",
+            "--to",
+            "prod",
+            "-y",
+            "--non-interactive",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn deploy");
+    let hook_gpid = wait_pid(&hook_pid_file);
+
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &deploy_child.id().to_string()])
+            .status()
+            .expect("1st SIGINT deploy")
+            .success()
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &deploy_child.id().to_string()])
+            .status()
+            .expect("2nd SIGINT deploy")
+            .success()
+    );
+    let deploy_out = deploy_child.wait_with_output().expect("wait deploy");
+    assert!(
+        deploy_out.status.signal() == Some(2) || deploy_out.status.code() == Some(130),
+        "deploy exit: {:?}",
+        deploy_out.status
+    );
+    assert_dead(&hook_gpid);
+}
+
+#[cfg(unix)]
+#[test]
+fn round3_p1_3_raw_mode_sigint_aborts_parent_bash_loop_and_pipeline() {
+    for with_pipe in [false, true] {
+        let ws = MockWorkspace::builder()
+            .with_repos(["api"])
+            .build()
+            .expect("build ws");
+        ws.write_default_config_v5("master", &["master", "test", "prod"])
+            .expect("v5");
+        setup_branch_pair(&ws, "api", "test");
+        setup_branch_pair(&ws, "api", "prod");
+        let api = ws.repo("api").expect("api");
+        api.commit_file("p.txt", "feat\n", "feat").expect("commit");
+        api.push("origin", "master").expect("push master");
+        api.checkout_new_branch("feature").expect("feature");
+
+        let prod_before =
+            bare_rev_parse(ws.bare_remote_path("api").expect("bare"), "refs/heads/prod");
+
+        // Drive `/bin/bash` in a real PTY and send raw `\x03` (Ctrl-C) when `inquire`'s Push
+        // confirmation prompt appears in raw mode (`!ISIG`).
+        let bash_cmd = if with_pipe {
+            format!(
+                "for t in test prod; do '{}' -C '{}' deploy --from master --to \"$t\" | cat; done",
+                MGIT_BIN,
+                ws.root().display()
+            )
+        } else {
+            format!(
+                "for t in test prod; do '{}' -C '{}' deploy --from master --to \"$t\"; done",
+                MGIT_BIN,
+                ws.root().display()
+            )
+        };
+        let py_driver = r#"
+import os, pty, select, subprocess, sys, time
+
+cmd = sys.argv[1]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    ["/bin/bash", "-c", cmd],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+    start_new_session=True,
+)
+os.close(slave)
+
+buf = b""
+sent = False
+deadline = time.time() + 15.0
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not sent and b"Push `test`" in buf:
+            time.sleep(0.1)
+            os.write(master, b"\x03")
+            sent = True
+    if proc.poll() is not None:
+        break
+
+os.close(master)
+rc = proc.wait(timeout=5)
+sys.stdout.buffer.write(buf)
+sys.exit(0 if sent else 2)
+"#;
+        let out = Command::new("python3")
+            .args(["-c", py_driver, &bash_cmd])
+            .output()
+            .expect("run python3 pty driver");
+        let transcript = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "PTY driver failed (with_pipe={with_pipe}): status={:?}\nstdout:\n{transcript}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !transcript.contains("Push `prod`"),
+            "bash loop MUST NOT advance to `prod` after raw-mode Ctrl-C (with_pipe={with_pipe}):\n{transcript}"
+        );
+        assert_eq!(
+            bare_rev_parse(ws.bare_remote_path("api").expect("bare"), "refs/heads/prod"),
+            prod_before,
+            "remote `prod` must not be updated after raw-mode Ctrl-C (with_pipe={with_pipe})"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn round3_p1_5_ctrl_c_at_confirm_restores_switched_worktree_to_original_branch_e2e() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["api"])
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master", "prod"])
+        .expect("v5");
+    let cfg_path = ws.root().join(".mgit/config.toml");
+    let cfg = fs::read_to_string(&cfg_path)
+        .expect("read cfg")
+        .replace("no_worktree_merge = true", "no_worktree_merge = false");
+    fs::write(&cfg_path, cfg).expect("disable no_worktree_merge");
+
+    setup_branch_pair(&ws, "api", "prod");
+    let api = ws.repo("api").expect("api");
+    api.checkout_new_branch("feature").expect("feature");
+    api.commit_file("f.txt", "feat\n", "feat").expect("commit");
+    api.push_set_upstream("origin", "feature").expect("push");
+
+    let py_driver = r#"
+import os, pty, select, subprocess, sys, time
+
+mgit_bin, ws_root = sys.argv[1], sys.argv[2]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    [mgit_bin, "-C", ws_root, "deploy", "--from", "feature", "--to", "prod"],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+    start_new_session=True,
+)
+os.close(slave)
+
+buf = b""
+sent = False
+deadline = time.time() + 15.0
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not sent and b"Push `prod`" in buf:
+            time.sleep(0.1)
+            os.write(master, b"\x03")
+            sent = True
+    if proc.poll() is not None:
+        break
+
+os.close(master)
+proc.wait(timeout=5)
+sys.stdout.buffer.write(buf)
+sys.exit(0 if sent else 2)
+"#;
+    let out = Command::new("python3")
+        .args([
+            "-c",
+            py_driver,
+            MGIT_BIN,
+            ws.root().to_str().expect("ws utf8"),
+        ])
+        .output()
+        .expect("run pty driver");
+    assert!(
+        out.status.success(),
+        "PTY driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        api.run_git(&["symbolic-ref", "--short", "HEAD"])
+            .expect("head")
+            .stdout
+            .trim(),
+        "feature",
+        "worktree MUST be restored back to `feature` after Ctrl-C at push confirm"
+    );
+}
+
+#[test]
+fn case_12_merge_push_hint_preserves_repos_and_exclude_scope_e2e() {
+    let make_ws = || {
+        let ws = MockWorkspace::builder()
+            .with_repos(["a", "b"])
+            .build()
+            .expect("build ws");
+        ws.write_default_config_v5("master", &["master", "main"])
+            .expect("v5");
+        for name in ["a", "b"] {
+            setup_branch_pair(&ws, name, "main");
+            let r = ws.repo(name).expect("repo");
+            r.checkout("main").expect("main");
+            r.checkout_new_branch("feature").expect("feature");
+            r.commit_file(format!("{name}_feat.txt"), "feature\n", "feat")
+                .expect("commit feature");
+            r.push_set_upstream("origin", "feature")
+                .expect("push feature");
+            r.checkout("main").expect("back to main");
+        }
+        // Give `b` an extra local-only commit on `main` so pushing `b` would leak unlisted work.
+        ws.repo("b")
+            .expect("b")
+            .commit_file("draft.txt", "unlisted\n", "local draft")
+            .expect("draft commit");
+        ws
+    };
+
+    // Subcase A: `--repos a` must be preserved in the push hint alongside `--branch main`.
+    let ws_repos = make_ws();
+    let b_remote_before = bare_rev_parse(
+        ws_repos.bare_remote_path("b").expect("b bare"),
+        "refs/heads/main",
+    );
+    let res_repos = run_mgit(
+        ws_repos.root(),
+        &[
+            "--non-interactive",
+            "--repos",
+            "a",
+            "merge",
+            "--from",
+            "feature",
+            "--to",
+            "main",
+        ],
+    );
+    assert_eq!(res_repos.exit_code, 0, "stderr: {}", res_repos.stderr);
+    assert!(
+        !res_repos.stdout.contains('\x1b'),
+        "non-interactive stdout must not contain ANSI:\n{}",
+        res_repos.stdout
+    );
+    let hint_repos = res_repos
+        .stdout
+        .lines()
+        .find(|line| line.contains("Not pushed. Run: mgit push"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected push hint in stdout:\n{}\nstderr:\n{}",
+                res_repos.stdout, res_repos.stderr
+            )
+        });
+    assert!(
+        hint_repos.contains("--branch main") && hint_repos.contains("--repos a"),
+        "push hint lost `--repos a` or `--branch main`: {hint_repos}"
+    );
+    assert!(
+        !hint_repos.contains("--exclude"),
+        "unexpected `--exclude` in hint: {hint_repos}"
+    );
+    assert_eq!(
+        bare_rev_parse(
+            ws_repos.bare_remote_path("b").expect("b bare"),
+            "refs/heads/main"
+        ),
+        b_remote_before
+    );
+    assert_ne!(
+        ws_repos
+            .repo("b")
+            .expect("b")
+            .rev_parse("main")
+            .expect("tip")
+            .as_str(),
+        b_remote_before.as_str()
+    );
+
+    // Subcase B: `--exclude b` must also be preserved in the push hint alongside `--branch main`.
+    let ws_excl = make_ws();
+    let b_local_before = ws_excl
+        .repo("b")
+        .expect("b")
+        .rev_parse("main")
+        .expect("b main tip");
+    let res_excl = run_mgit(
+        ws_excl.root(),
+        &[
+            "--non-interactive",
+            "--exclude",
+            "b",
+            "merge",
+            "--from",
+            "feature",
+            "--to",
+            "main",
+        ],
+    );
+    assert_eq!(res_excl.exit_code, 0, "stderr: {}", res_excl.stderr);
+    assert!(!res_excl.stdout.contains('\x1b'));
+    let hint_excl = res_excl
+        .stdout
+        .lines()
+        .find(|line| line.contains("Not pushed. Run: mgit push"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected push hint in stdout:\n{}\nstderr:\n{}",
+                res_excl.stdout, res_excl.stderr
+            )
+        });
+    assert!(
+        hint_excl.contains("--branch main") && hint_excl.contains("--exclude b"),
+        "push hint lost `--exclude b` or `--branch main`: {hint_excl}"
+    );
+    assert!(
+        !hint_excl.contains("--repos"),
+        "unexpected `--repos` in hint: {hint_excl}"
+    );
+    assert_eq!(
+        ws_excl
+            .repo("b")
+            .expect("b")
+            .rev_parse("main")
+            .expect("b tip after"),
+        b_local_before,
+        "excluded repo `b` must not be modified by merge"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn case_31_second_ctrl_c_stops_worktree_restoration_without_starting_next_repo_e2e() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ws = MockWorkspace::builder()
+        .with_repos(["a", "b"])
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master", "main"])
+        .expect("v5");
+    let cfg_path = ws.root().join(".mgit/config.toml");
+    let cfg = fs::read_to_string(&cfg_path)
+        .expect("read cfg")
+        .replace("no_worktree_merge = true", "no_worktree_merge = false");
+    fs::write(&cfg_path, cfg).expect("disable no_worktree_merge");
+
+    let start_log = ws.root().join("start");
+    let done_log = ws.root().join("done");
+
+    for name in ["a", "b"] {
+        setup_branch_pair(&ws, name, "main");
+        let r = ws.repo(name).expect("repo");
+        r.checkout("main").expect("main");
+        r.checkout_new_branch("feature").expect("feature");
+        r.commit_file(format!("{name}.txt"), "feat\n", "feat")
+            .expect("commit");
+        r.push_set_upstream("origin", "feature")
+            .expect("push feature");
+
+        let hook_path = r.path().join(".git/hooks/post-checkout");
+        fs::write(
+            &hook_path,
+            format!(
+                "#!/bin/sh\nif test \"$(git branch --show-current)\" = feature; then\n  echo {name} >> '{}'\n  sleep 2\n  echo {name} >> '{}'\nfi\n",
+                start_log.display(),
+                done_log.display()
+            ),
+        )
+        .expect("write post-checkout hook");
+        let mut perms = fs::metadata(&hook_path).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&hook_path, perms).expect("chmod");
+    }
+
+    let py_driver = r#"
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+from pathlib import Path
+
+mgit_bin, ws_root, start_file, done_file = sys.argv[1:5]
+pid, master = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 95, 0, 0))
+    os.environ.pop("CI", None)
+    os.environ["TERM"] = "xterm-256color"
+    os.chdir(ws_root)
+    os.execv(mgit_bin, [mgit_bin, "deploy", "--from", "feature", "--to", "main"])
+
+buf = b""
+def pump(timeout):
+    global buf
+    end = time.monotonic() + timeout
+    while True:
+        rem = end - time.monotonic()
+        if rem <= 0:
+            break
+        r, _, _ = select.select([master], [], [], min(rem, 0.05))
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+
+# Wait for Push `main` prompt, then send 1st Ctrl-C to trigger worktree restoration cleanup.
+deadline = time.monotonic() + 15.0
+saw_prompt = False
+while time.monotonic() < deadline:
+    pump(0.05)
+    if b"Push `main`" in buf:
+        saw_prompt = True
+        break
+    done_pid, status = os.waitpid(pid, os.WNOHANG)
+    if done_pid:
+        sys.stderr.write(f"mgit exited before prompt: status={status}\n")
+        sys.exit(2)
+
+if not saw_prompt:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    sys.stderr.write("timed out waiting for Push `main` prompt\n")
+    sys.exit(2)
+
+time.sleep(0.05)
+os.write(master, b"\x03")
+
+# Wait until the first repo's post-checkout hook starts sleeping during restoration.
+start_path = Path(start_file)
+done_path = Path(done_file)
+wait_deadline = time.monotonic() + 10.0
+while time.monotonic() < wait_deadline and not start_path.exists():
+    pump(0.02)
+
+if not start_path.exists():
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    sys.stderr.write("timed out waiting for first post-checkout hook to start\n")
+    sys.exit(3)
+
+pump(0.07)
+started = start_path.read_text().splitlines()
+
+# Send 2nd Ctrl-C: must abort restoration immediately without starting the 2nd repo or letting hook finish.
+tick = time.monotonic()
+os.write(master, b"\x03")
+
+wait_end = time.monotonic() + 8.0
+status = None
+while time.monotonic() < wait_end:
+    pump(0.02)
+    done_pid, st = os.waitpid(pid, os.WNOHANG)
+    if done_pid:
+        status = st
+        break
+
+if status is None:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    sys.stderr.write("timed out waiting for mgit to exit after 2nd Ctrl-C\n")
+    sys.exit(4)
+
+elapsed = time.monotonic() - tick
+os.close(master)
+rc = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+now = start_path.read_text().splitlines()
+if rc not in (-signal.SIGINT, 130):
+    sys.stderr.write(f"unexpected exit rc={rc}\n")
+    sys.exit(5)
+if now != started:
+    sys.stderr.write(f"2nd repo hook started after 2nd Ctrl-C: before={started} after={now}\n")
+    sys.exit(6)
+if done_path.exists():
+    sys.stderr.write(f"post-checkout hook finished after 2nd Ctrl-C: {done_path.read_text()}\n")
+    sys.exit(7)
+if elapsed >= 1.8:
+    sys.stderr.write(f"2nd Ctrl-C took too long ({elapsed:.2f}s)\n")
+    sys.exit(8)
+sys.exit(0)
+"#;
+
+    let out = Command::new("python3")
+        .args([
+            "-c",
+            py_driver,
+            MGIT_BIN,
+            ws.root().to_str().expect("ws utf8"),
+            start_log.to_str().expect("start utf8"),
+            done_log.to_str().expect("done utf8"),
+        ])
+        .output()
+        .expect("run python3 pty driver");
+    assert!(
+        out.status.success(),
+        "double-Ctrl-C restoration test failed: status={:?}\nstdout:\n{}\nstderr:\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn case_20_playground_example_refuses_non_empty_unrelated_dir_e2e() {
+    let dir = TempDir::new().expect("temp dir");
+    let notes_path = dir.path().join("my-notes.txt");
+    let original_contents = "important user notes\n";
+    fs::write(&notes_path, original_contents).expect("write notes");
+
+    let profile_dir = Path::new(MGIT_BIN).parent().expect("mgit bin parent dir");
+    let playground_bin = profile_dir.join("examples").join(if cfg!(windows) {
+        "playground.exe"
+    } else {
+        "playground"
+    });
+    let mut build_cmd = Command::new(env!("CARGO"));
+    build_cmd.current_dir(env!("CARGO_MANIFEST_DIR")).args([
+        "build",
+        "--offline",
+        "--locked",
+        "--quiet",
+        "-p",
+        "mock-repo",
+        "--example",
+        "playground",
+    ]);
+    if profile_dir.file_name().and_then(|n| n.to_str()) == Some("release") {
+        build_cmd.arg("--release");
+    }
+    let build_out = build_cmd.output().expect("build playground example");
+    assert!(
+        build_out.status.success(),
+        "building playground example failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build_out.stdout),
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    assert!(
+        playground_bin.is_file(),
+        "expected compiled playground example at {}",
+        playground_bin.display()
+    );
+
+    let out = Command::new(&playground_bin)
+        .arg(dir.path())
+        .output()
+        .expect("run playground example");
+    assert!(
+        !out.status.success(),
+        "playground must refuse non-empty directory containing unrelated files; stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        notes_path.is_file(),
+        "unrelated file `my-notes.txt` was removed by playground!"
+    );
+    assert_eq!(
+        fs::read_to_string(&notes_path).expect("read notes"),
+        original_contents
+    );
+    assert!(
+        !dir.path().join("workspace").exists() && !dir.path().join(".mgit-playground").exists(),
+        "refused directory must not be partially initialized"
+    );
+}
+
+#[test]
+fn case_53_and_54_pty_commit_ctrl_c_post_commit_preserves_index_while_pre_commit_rolls_back_e2e() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let py_driver = r#"
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+from pathlib import Path
+
+mgit_bin, cwd, flag_file, msg, files_json = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+pid, master = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 0, 0))
+    os.chdir(cwd)
+    try:
+        os.execv(mgit_bin, [mgit_bin, "commit", "-m", msg, "--files-file", files_json])
+    finally:
+        os._exit(127)
+
+flag = Path(flag_file)
+buf = bytearray()
+
+def pump(timeout=0.05):
+    r, _, _ = select.select([master], [], [], timeout)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+            if chunk:
+                buf.extend(chunk)
+        except OSError:
+            pass
+
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline and not flag.exists():
+    pump(0.02)
+    done_pid, st = os.waitpid(pid, os.WNOHANG)
+    if done_pid:
+        sys.stderr.write(f"mgit exited before hook flag: st={st} out={buf.decode(errors='replace')}\n")
+        sys.exit(2)
+
+if not flag.exists():
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    sys.stderr.write("timed out waiting for hook flag\n")
+    sys.exit(3)
+
+time.sleep(0.05)
+os.write(master, b"\x03")
+wait_end = time.monotonic() + 10.0
+status = None
+while time.monotonic() < wait_end:
+    pump(0.02)
+    done_pid, st = os.waitpid(pid, os.WNOHANG)
+    if done_pid:
+        status = st
+        break
+
+if status is None:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    sys.stderr.write("timed out waiting for mgit to exit after Ctrl-C\n")
+    sys.exit(4)
+
+os.close(master)
+rc = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+if rc not in (-signal.SIGINT, 130):
+    sys.stderr.write(f"unexpected exit rc={rc} out={buf.decode(errors='replace')}\n")
+    sys.exit(5)
+sys.exit(0)
+"#;
+
+    // Subcase A (#53): Ctrl-C inside `post-commit` hook AFTER commit landed ->
+    // HEAD, Index, and Worktree MUST all match the landed commit (index NOT rolled back!).
+    let ws_post = MockWorkspace::builder()
+        .with_repos(["a"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("ws post");
+    ws_post
+        .write_default_config_v5("master", &["master"])
+        .expect("v5");
+    let a_post = ws_post.repo("a").expect("a");
+    a_post
+        .commit_file("a.txt", "v1\n", "init a")
+        .expect("init a");
+    let before_head_post = a_post.rev_parse("HEAD").expect("head before");
+
+    let flag_post = ws_post.root().join("post-hook.started");
+    let post_hook = a_post.path().join(".git/hooks/post-commit");
+    fs::write(
+        &post_hook,
+        format!("#!/bin/sh\n: > '{}'\nsleep 3\n", flag_post.display()),
+    )
+    .expect("write post-commit");
+    let mut perms = fs::metadata(&post_hook).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&post_hook, perms).expect("chmod");
+
+    a_post.write_file("a.txt", "v2 landed\n").expect("write v2");
+    let files_post = ws_post.root().join("files.json");
+    fs::write(&files_post, r#"{"a": ["a.txt"]}"#).expect("write files.json");
+
+    let out_post = Command::new("python3")
+        .args([
+            "-c",
+            py_driver,
+            MGIT_BIN,
+            ws_post.root().to_str().expect("ws utf8"),
+            flag_post.to_str().expect("flag utf8"),
+            "landed post-commit",
+            files_post.to_str().expect("files utf8"),
+        ])
+        .output()
+        .expect("run pty post-commit");
+    assert!(
+        out_post.status.success(),
+        "pty post-commit driver failed: stderr={}",
+        String::from_utf8_lossy(&out_post.stderr)
+    );
+    let after_head_post = a_post.rev_parse("HEAD").expect("head after");
+    assert_ne!(
+        after_head_post, before_head_post,
+        "commit must have landed before post-commit hook"
+    );
+    let index_blob = a_post
+        .run_git(&["show", ":a.txt"])
+        .expect("git show :a.txt")
+        .stdout;
+    assert_eq!(
+        index_blob, "v2 landed\n",
+        "index MUST stay at v2 after post-commit Ctrl-C (must not revert to v1!)"
+    );
+    let diff_cached = a_post
+        .run_git(&["diff", "--cached", "--name-only"])
+        .expect("diff cached")
+        .stdout;
+    assert!(
+        diff_cached.trim().is_empty(),
+        "index must have zero staged diff against HEAD after landed commit: {diff_cached:?}"
+    );
+
+    // Subcase B (#54 control): Ctrl-C inside `pre-commit` hook BEFORE commit lands ->
+    // HEAD unchanged AND pre-existing partial staging restored byte-for-byte!
+    let ws_pre = MockWorkspace::builder()
+        .with_repos(["a"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("ws pre");
+    ws_pre
+        .write_default_config_v5("master", &["master"])
+        .expect("v5");
+    let a_pre = ws_pre.repo("a").expect("a");
+    a_pre
+        .commit_file("a.txt", "v1\n", "init a")
+        .expect("init a");
+    a_pre
+        .commit_file("other.txt", "o1\n", "init other")
+        .expect("init other");
+    let before_head_pre = a_pre.rev_parse("HEAD").expect("head before");
+
+    // Pre-stage partial content in `other.txt` and `a.txt` before `mgit commit`.
+    a_pre.write_file("other.txt", "o2 staged\n").expect("o2");
+    a_pre.run_git(&["add", "other.txt"]).expect("stage other");
+    a_pre
+        .write_file("a.txt", "v1.5 pre-staged\n")
+        .expect("v1.5");
+    a_pre.run_git(&["add", "a.txt"]).expect("stage v1.5");
+    a_pre
+        .write_file("a.txt", "v2 worktree\n")
+        .expect("v2 worktree");
+
+    let flag_pre = ws_pre.root().join("pre-hook.started");
+    let pre_hook = a_pre.path().join(".git/hooks/pre-commit");
+    fs::write(
+        &pre_hook,
+        format!("#!/bin/sh\n: > '{}'\nsleep 3\n", flag_pre.display()),
+    )
+    .expect("write pre-commit");
+    let mut perms_pre = fs::metadata(&pre_hook).expect("meta").permissions();
+    perms_pre.set_mode(0o755);
+    fs::set_permissions(&pre_hook, perms_pre).expect("chmod");
+
+    let files_pre = ws_pre.root().join("files.json");
+    fs::write(&files_pre, r#"{"a": ["a.txt"]}"#).expect("write files.json");
+
+    let out_pre = Command::new("python3")
+        .args([
+            "-c",
+            py_driver,
+            MGIT_BIN,
+            ws_pre.root().to_str().expect("ws utf8"),
+            flag_pre.to_str().expect("flag utf8"),
+            "aborted pre-commit",
+            files_pre.to_str().expect("files utf8"),
+        ])
+        .output()
+        .expect("run pty pre-commit");
+    assert!(
+        out_pre.status.success(),
+        "pty pre-commit driver failed: stderr={}",
+        String::from_utf8_lossy(&out_pre.stderr)
+    );
+    assert_eq!(
+        a_pre.rev_parse("HEAD").expect("head after pre"),
+        before_head_pre,
+        "HEAD must not advance when interrupted in pre-commit"
+    );
+    assert_eq!(
+        a_pre
+            .run_git(&["show", ":a.txt"])
+            .expect("show :a.txt")
+            .stdout,
+        "v1.5 pre-staged\n",
+        "pre-existing partial staging of a.txt must be restored"
+    );
+    assert_eq!(
+        a_pre
+            .run_git(&["show", ":other.txt"])
+            .expect("show :other.txt")
+            .stdout,
+        "o2 staged\n",
+        "pre-existing staging of other.txt must be preserved"
+    );
+}
+
+#[test]
+fn case_55_resume_push_hint_preserves_original_scope_and_excludes_aborted_or_skipped_repos_e2e() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["a", "b"])
+        .build()
+        .expect("ws");
+    ws.write_default_config_v5("main", &["main"]).expect("v5");
+
+    let a = ws.repo("a").expect("a");
+    let b = ws.repo("b").expect("b");
+    let bare_b = ws.bare_remote_path("b").expect("bare b").to_path_buf();
+
+    // Repo `a`: conflicting `feature` -> `main`.
+    a.checkout_new_branch("main").expect("a main");
+    a.commit_file("f", "base\n", "a base").expect("a base");
+    a.push_set_upstream("origin", "main").expect("a push main");
+    a.checkout_new_branch("feature").expect("a feat");
+    a.commit_file("f", "feature\n", "a feat").expect("a feat");
+    a.push_set_upstream("origin", "feature")
+        .expect("a push feat");
+    a.checkout("main").expect("a main");
+    a.commit_file("f", "main\n", "a main c").expect("a main c");
+    a.push_set_upstream("origin", "main").expect("a push main2");
+
+    // Repo `b`: has an unrelated unpushed local commit on `main`!
+    b.checkout_new_branch("main").expect("b main");
+    b.commit_file("g", "base\n", "b base").expect("b base");
+    b.push_set_upstream("origin", "main").expect("b push main");
+    let b_remote_before = bare_rev_parse(&bare_b, "refs/heads/main");
+    b.commit_file("unpushed.txt", "do not push\n", "b local only")
+        .expect("b local only");
+
+    // 1. `merge --repos a` pauses on conflict in `a`.
+    let paused = run_mgit(
+        ws.root(),
+        &[
+            "--non-interactive",
+            "--repos",
+            "a",
+            "merge",
+            "--from",
+            "feature",
+            "--to",
+            "main",
+            "--materialize-conflicts",
+        ],
+    );
+    assert_eq!(paused.exit_code, 2, "stderr: {}", paused.stderr);
+
+    // 2. Resolve `a` and run FLAGLESS `mgit resume`!
+    a.write_file("f", "resolved\n").expect("resolve a");
+    a.run_git(&["add", "f"]).expect("add a");
+    let resumed = run_mgit(ws.root(), &["--non-interactive", "resume"]);
+    assert_eq!(resumed.exit_code, 0, "stderr: {}", resumed.stderr);
+
+    let hint_line = resumed
+        .stdout
+        .lines()
+        .find(|line| line.contains("Not pushed. Run: mgit push"))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected push hint in resume stdout:\n{}\nstderr:\n{}",
+                resumed.stdout, resumed.stderr
+            )
+        });
+    assert!(
+        hint_line.contains("--branch main") && hint_line.contains("--repos a"),
+        "flagless resume push hint lost original `--repos a` scope: {hint_line}"
+    );
+
+    // 3. Execute the exact suggested command and verify `b` is NEVER pushed!
+    let cmd_str = hint_line
+        .split("Not pushed. Run: mgit ")
+        .nth(1)
+        .expect("extract suggested mgit args");
+    let suggested_args: Vec<&str> = cmd_str.split_whitespace().collect();
+    let mut full_args = vec!["--non-interactive"];
+    full_args.extend(suggested_args);
+    let pushed = run_mgit(ws.root(), &full_args);
+    assert_eq!(
+        pushed.exit_code, 0,
+        "suggested push failed: {}",
+        pushed.stderr
+    );
+    assert_eq!(
+        bare_rev_parse(&bare_b, "refs/heads/main"),
+        b_remote_before,
+        "executing suggested push command MUST NOT push out-of-scope repo `b`!"
+    );
+}
+
+#[test]
+fn case_57_playground_refuses_unmarked_workspace_and_symlink_but_resets_owned_dir_e2e() {
+    let profile_dir = Path::new(MGIT_BIN).parent().expect("mgit bin parent dir");
+    let playground_bin = profile_dir.join("examples").join(if cfg!(windows) {
+        "playground.exe"
+    } else {
+        "playground"
+    });
+    let mut build_cmd = Command::new(env!("CARGO"));
+    build_cmd.current_dir(env!("CARGO_MANIFEST_DIR")).args([
+        "build",
+        "--offline",
+        "--locked",
+        "--quiet",
+        "-p",
+        "mock-repo",
+        "--example",
+        "playground",
+    ]);
+    if profile_dir.file_name().and_then(|n| n.to_str()) == Some("release") {
+        build_cmd.arg("--release");
+    }
+    let build_out = build_cmd.output().expect("build playground example");
+    assert!(build_out.status.success());
+
+    // 1. Unmarked directory containing `workspace/notes.txt` MUST be refused and preserved!
+    let unowned = TempDir::new().expect("unowned dir");
+    fs::create_dir_all(unowned.path().join("workspace")).expect("mkdir workspace");
+    let notes = unowned.path().join("workspace/notes.txt");
+    fs::write(&notes, "precious user notes\n").expect("write notes");
+    let res_unowned = Command::new(&playground_bin)
+        .arg(unowned.path())
+        .output()
+        .expect("run playground on unowned");
+    assert!(
+        !res_unowned.status.success(),
+        "playground must refuse unmarked directory even if subdir is named `workspace`"
+    );
+    assert_eq!(
+        fs::read_to_string(&notes).expect("notes intact"),
+        "precious user notes\n"
+    );
+    assert!(!unowned.path().join(".mgit-playground").exists());
+
+    // 2. Empty directory initializes cleanly with `.mgit-playground`, and subsequent reset succeeds.
+    let owned = TempDir::new().expect("owned dir");
+    let init_out = Command::new(&playground_bin)
+        .arg(owned.path())
+        .output()
+        .expect("init owned playground");
+    assert!(
+        init_out.status.success(),
+        "playground init failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&init_out.stdout),
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    assert!(owned.path().join(".mgit-playground").is_file());
+    assert!(owned.path().join("workspace/.mgit/config.toml").is_file());
+
+    let reset_out = Command::new(&playground_bin)
+        .arg(owned.path())
+        .output()
+        .expect("reset owned playground");
+    assert!(
+        reset_out.status.success(),
+        "playground reset failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&reset_out.stdout),
+        String::from_utf8_lossy(&reset_out.stderr)
+    );
+
+    // 3. Symlink target directory MUST be refused without deleting symlink target contents.
+    #[cfg(unix)]
+    {
+        let real_dir = TempDir::new().expect("real dir");
+        fs::write(real_dir.path().join("keep.txt"), "keep\n").expect("keep");
+        let link_parent = TempDir::new().expect("link parent");
+        let link_path = link_parent.path().join("pg-link");
+        std::os::unix::fs::symlink(real_dir.path(), &link_path).expect("symlink");
+        let res_link = Command::new(&playground_bin)
+            .arg(&link_path)
+            .output()
+            .expect("run playground on symlink");
+        assert!(
+            !res_link.status.success(),
+            "playground must refuse symlink root"
+        );
+        assert!(real_dir.path().join("keep.txt").is_file());
+    }
 }

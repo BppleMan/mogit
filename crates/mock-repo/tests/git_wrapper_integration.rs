@@ -553,3 +553,155 @@ fn merge_no_worktree_conflict_leaves_refs_unchanged_and_rebase_conflict_aborts_c
     assert!(detached_status.detached);
     assert_eq!(detached_status.branch, None);
 }
+
+#[test]
+fn preview_merge_isolates_ephemeral_objects_from_repo_odb() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["alpha"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("workspace");
+    let repo = ws.repo("alpha").expect("alpha");
+    repo.commit_file("a.txt", "line1\nline2\nline3\n", "base")
+        .expect("base");
+    repo.checkout_new_branch("feat").expect("feat");
+    repo.commit_file("a.txt", "line1-feat\nline2\nline3\n", "feat edit")
+        .expect("feat edit");
+    repo.checkout("master").expect("master");
+    repo.commit_file("a.txt", "line1\nline2\nline3-main\n", "main edit")
+        .expect("main edit");
+
+    let before_counts = repo
+        .run_git(&["count-objects", "-v"])
+        .expect("count-objects before");
+
+    let git = repo.open_git_repo().expect("open");
+    let preview = git.preview_merge("master", "feat").expect("preview merge");
+    assert!(matches!(preview, MergePreview::Clean { .. }));
+
+    let after_counts = repo
+        .run_git(&["count-objects", "-v"])
+        .expect("count-objects after");
+    assert_eq!(
+        before_counts, after_counts,
+        "read-only preview_merge must not write loose objects into the repo ODB"
+    );
+}
+
+#[test]
+fn linked_worktree_blocks_no_worktree_merge_and_fast_forward() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["alpha"])
+        .build()
+        .expect("workspace");
+    let repo = ws.repo("alpha").expect("alpha");
+    repo.create_branch("prod").expect("prod");
+    repo.push_set_upstream("origin", "prod").expect("push prod");
+    repo.checkout_new_branch("feature").expect("feature");
+    repo.commit_file("feature.txt", "new feature\n", "feat commit")
+        .expect("feat commit");
+
+    // Check out `prod` in a separate linked worktree.
+    let wt_dir = ws.root().join("wt-prod");
+    repo.add_worktree(&wt_dir, "prod", false)
+        .expect("add linked worktree");
+    let wt_git = GitRepo::open(&wt_dir, ProcessGitRunner).expect("open linked wt");
+    assert!(!wt_git.status().expect("wt status before").is_dirty());
+
+    let git = repo.open_git_repo().expect("open main repo");
+    let err = git
+        .merge_no_worktree(NoWorktreeMergeOpts {
+            source_ref: "refs/heads/feature".to_string(),
+            target_branch: "prod".to_string(),
+            message: "Merge feature into prod".to_string(),
+            sign: false,
+        })
+        .expect_err("must reject when target is checked out in linked worktree");
+    assert!(matches!(
+        err,
+        GitError::TargetBranchCheckedOut { ref branch, .. } if branch == "prod"
+    ));
+
+    let feat_oid = repo.rev_parse("feature").expect("feat oid");
+    let ff_err = git
+        .fast_forward_local_branch("prod", &feat_oid, Some("feature"))
+        .expect_err("fast_forward must reject when branch is checked out in linked worktree");
+    assert!(matches!(
+        ff_err,
+        GitError::TargetBranchCheckedOut { ref branch, .. } if branch == "prod"
+    ));
+
+    // Linked worktree remains completely clean.
+    assert!(!wt_git.status().expect("wt status after").is_dirty());
+}
+
+#[test]
+fn open_rejects_subdirectory_of_enclosing_repo() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["api"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("workspace");
+    let api = ws.repo("api").expect("api");
+    let sub = api.path().join("src");
+    std::fs::create_dir_all(&sub).expect("create src");
+
+    let err = GitRepo::open(&sub, ProcessGitRunner).expect_err("must reject subdir");
+    assert!(matches!(err, GitError::NotAGitRepo { .. }));
+}
+
+#[test]
+fn stale_rebase_head_file_does_not_report_rebasing() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["alpha"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("workspace");
+    let repo = ws.repo("alpha").expect("alpha");
+    let head = repo.rev_parse("HEAD").expect("head");
+    std::fs::write(repo.path().join(".git/REBASE_HEAD"), format!("{head}\n"))
+        .expect("write stale REBASE_HEAD");
+
+    let git = repo.open_git_repo().expect("open");
+    let st = git.status().expect("status");
+    assert_eq!(
+        st.in_progress, None,
+        "stale .git/REBASE_HEAD without rebase-merge/rebase-apply must not block as Rebasing"
+    );
+}
+
+#[test]
+fn status_records_git_mv_rename_pair_and_literal_pathspec_handles_brackets() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["web"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("workspace");
+    let repo = ws.repo("web").expect("web");
+    repo.commit_file("a.txt", "alpha\n", "add a.txt")
+        .expect("commit a");
+    repo.run_git(&["mv", "a.txt", "b.txt"]).expect("git mv");
+
+    let git = repo.open_git_repo().expect("open");
+    let st = git.status().expect("status");
+    assert_eq!(
+        st.renamed_files,
+        vec![("b.txt".to_string(), "a.txt".to_string())]
+    );
+    assert_eq!(st.dirty_files.len(), 1);
+    git.commit("commit mv").expect("commit mv");
+
+    // Bracket glob-like filename `pages/[id].tsx` must not match `pages/i.tsx`.
+    repo.write_file("pages/[id].tsx", "export default function Id() {}\n")
+        .expect("write bracket file");
+    repo.write_file("pages/i.tsx", "export default function I() {}\n")
+        .expect("write i file");
+
+    git.stage_paths(["pages/[id].tsx"]).expect("stage literal");
+    git.commit_only_paths("add bracket page", ["pages/[id].tsx"])
+        .expect("commit literal");
+
+    let st_after = git.status().expect("status after");
+    assert_eq!(st_after.untracked_files, vec!["pages/i.tsx".to_string()]);
+    assert!(st_after.staged_files.is_empty());
+}

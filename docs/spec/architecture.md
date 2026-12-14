@@ -49,7 +49,7 @@ mgit/
 | `squash` | **REMOVE** | Delete subcommand, module logic, and patch generation. |
 | `deploy --prod` special-casing | **REMOVE** | Delete all `if prod` branches in merge checks and branch restore. Uniform `RefRelation` + universal state conservation + data-only `[flows]`. |
 | `ring-buffer` crate | **REMOVE** | Remove from workspace; replace with ~15-line ordered `RecentList<T>` inside `mgit-core`. |
-| `deploy` (alias `merge`) | **KEEP CONTRACT / UPGRADE ENGINE** | Dual-track merge: read-only `compare_refs` + `preview_merge` → zero-checkout object-DB merge for clean `HEAD != target` repos; worktree `git merge` only for `HEAD == target` or explicit conflict materialization (preserving JB IDEA 3-way conflict UX). Supports `--from`, `--to`, `--flow`, `--no-push`, `--push`, `--dry-run`, `--yes`, `--restore`, `--materialize-conflicts`, `--json`. Universal state conservation restores any switched repo to its pre-run branch on success. |
+| `merge` & `deploy` | **KEEP CONTRACT / CLEAN SPLIT** | Dual-track merge: read-only `compare_refs` + `preview_merge` → zero-checkout object-DB merge for clean `HEAD != target` repos; worktree `git merge` only for `HEAD == target` or explicit conflict materialization (preserving JB IDEA 3-way conflict UX). `mgit merge` is strictly local-only (never pushes); `mgit deploy` merges and pushes merged/ahead repos in ascending `push_tier` order (interactive TTY prompts before push; `-y` / non-interactive auto-pushes). Both support `--from`, `--to`, `--flow`, `--no-fetch`, `--dry-run`, `--yes`, `--restore`, `--materialize-conflicts`, `--missing-branch`, `--json`. Universal state conservation restores any switched repo to its pre-run branch on success. |
 | `fetch` | **KEEP CONTRACT / UPGRADE ENGINE** | Concurrent `git fetch --prune <remote>`. Never mutates `workspace.protected`. Optional `--ff-only` updates non-checked-out local tracking branches via CAS `update-ref` (and current branch via `merge --ff-only`). No `b:b` refspec. |
 | `checkout` (alias `switch`) | **KEEP CONTRACT / DECOUPLE** | Explicit branch arg, `--repos`/`--exclude`/`--profile`, `--missing-branch=skip\|fail`, `--json`. Interactive picker annotates coverage `[n/total]`. |
 | `rename` | **KEEP CONTRACT / DECOUPLE** | Explicit `--branches`, `--from-prefix`, `--to-prefix`, `--delete-remote`, `--dry-run`, `--yes`, `--json`. Common prefix computed on UTF-8 char boundaries (`chars()`). Enforces `protected` guardrail. |
@@ -111,7 +111,7 @@ pub trait GitRunner: Send + Sync {
   - `VISUAL=true`
   - `EDITOR=true`
   - When `GIT_SSH_COMMAND` is not set in host env, set `GIT_SSH_COMMAND=ssh -o BatchMode=yes`.
-- Default timeouts: `30s` local, `120s` network (`fetch`, `pull`, `push`). On timeout: `child.kill()`, `child.wait()`, return `GitError::Timeout`.
+- Default timeouts: `60s` local, `120s` network (`fetch`, `pull`, `push`). On timeout: `child.kill()`, drain pipes with bounded post-exit wait, return `GitError::Timeout`. On `SIGINT`/`SIGTERM`: keep `git` in the terminal foreground process group (no `process_group(0)`), forward the signal (`SIGINT`/`SIGTERM`, never `SIGKILL`) to the active `git` child, block until `git` exits on its own, stop subsequent repos/tiers/steps, and exit `130`.
 - Expose `FakeGitRunner` under `#[cfg(any(test, feature = "test-utils"))]` for zero-disk unit tests.
 
 ### 3.2 `GitCmd`, `Oid`, `GitRepo<R>`, and `GitError`
@@ -163,7 +163,7 @@ pub enum GitError {
 1. **`status(&self) -> Result<WorktreeStatus, GitError>`**
    - Command: `git status --porcelain=v2 --branch -z`
    - Parse NUL-separated headers (`# branch.oid`, `# branch.head`, `# branch.upstream`, `# branch.ab`) and entries (`1` ordinary, `2` rename/copy consuming extra NUL original path, `u` unmerged, `?` untracked).
-   - Detect `in_progress: Option<InProgressOp>` from `self.git_dir` marker files: `MERGE_HEAD` (`Merging`), `REBASE_HEAD`/`rebase-merge`/`rebase-apply` (`Rebasing`), `CHERRY_PICK_HEAD` (`CherryPicking`), `REVERT_HEAD` (`Reverting`), `BISECT_LOG` (`Bisecting`).
+   - Detect `in_progress: Option<InProgressOp>` from `self.git_dir` marker files: `rebase-merge`/`rebase-apply` (`Rebasing`, intentionally ignoring stale `REBASE_HEAD` files), `MERGE_HEAD` (`Merging`), `CHERRY_PICK_HEAD` (`CherryPicking`), `REVERT_HEAD` (`Reverting`), `BISECT_LOG` (`Bisecting`).
 
 2. **`compare_refs(&self, source: &str, target: &str) -> Result<RefRelation, GitError>`**
    - Step 1: `git rev-parse --verify <source>^{commit}` and `<target>^{commit}` (missing -> `GitError::RefNotFound`).
@@ -324,10 +324,10 @@ Uniform algorithm for `deploy` / `merge` across all routes and branches (zero `i
    - Persist checkpoint before mutating.
    - `MergeNoWorktree` repos: execute `merge_no_worktree` (worktree stays on `initial_branch` even if dirty). Record `prev_target_oid`, `new_target_oid`, `merge_commit_oid`, `merge_parents_count = 2`, `diff_stat`, `changed_files`.
    - `MergeWorktree` repos: verify worktree clean (if dirty & `dirty_worktree == fail`, block); switch to `target` if needed; execute `merge_worktree`; verify `commit_parents` when `no_ff`.
-   - If `--no-push` (or user declines push): restore any switched repos back to `initial_branch` (per `restore`), persist report, return exit `0`.
-6. **Ordered Tier Push**:
+   - If running `merge` (local-only) or user declines/cancels push in `deploy`: restore any switched repos back to `initial_branch` (per `restore`), persist report, return exit `0` (or `130` on `Ctrl-C`), and halt any remaining `--flow` steps.
+6. **Ordered Tier Push (`deploy` / `push`)**:
    - Group by `push_tier` ascending.
-   - **Strict push filter**: Push ONLY repos where `action == Merged` OR (`push_noop == OnlyIfAhead` and `target` is ahead of `<remote>/<target>`). Never push `Skipped` / up-to-date repos and never overwrite `action = Skipped` with `Pushed`.
+   - **Strict push filter**: Push ONLY repos where `action == Merged` OR (`action == Skipped(AlreadyMerged)` and local `target` is ahead of `<remote>/<target>` — fails cleanly on `NonFastForward` without rebasing historical commits). Never push up-to-date or missing-source repos. Standalone `mgit push` defaults to each repo's currently checked-out branch (`mgit push --branch <target>` pushes a specific target branch across repos).
    - Within each tier, push concurrently (bounded by `concurrency`). If `tier_delay_secs > 0` and >= 1 repo in that tier actually pushed, wait before next tier.
    - On `GitError::NonFastForward` with `policies.rejected_push == RebaseMergesOnce`: fetch remote, verify clean worktree, switch to `target`, run `rebase(<remote>/<target>, rebase_merges = true)`. On conflict -> pause checkpoint (exit `2`); on success -> verify `commit_parents.len() == 2` (when `no_ff`) and retry push once.
 7. **State Conservation & Invariant Verification**:
@@ -358,13 +358,14 @@ Subcommands:
 - `mgit status [--fetch] [--compare <REF>]`
 - `mgit fetch [--remote <NAME>] [--ff-only]`
 - `mgit switch <BRANCH> [--missing-branch skip|fail]` *(alias: `checkout`)*
-- `mgit commit -m <MSG> (--files-json <JSON> | --files-file <PATH>)`
-- `mgit merge [--from <REF>] [--to <REF>] [--flow <NAME>] [--no-push] [--push] [--no-fetch] [--materialize-conflicts] [--restore original|source|none] [--missing-branch skip|fail]` *(alias: `deploy`)*
-- `mgit push [--branch <REF>] [--set-upstream] [--only-if-ahead | --always]`
+- `mgit commit -m <MSG> (--files-json <JSON> | --files-file <PATH>)` *(uses per-pathspec `:(literal)` magic without exporting `GIT_LITERAL_PATHSPECS` to hooks)*
+- `mgit merge [--from <REF>] [--to <REF>] [--flow <NAME>] [--no-fetch] [--materialize-conflicts] [--restore original|source|none] [--missing-branch skip|fail]` *(local-only; never pushes)*
+- `mgit deploy [--from <REF>] [--to <REF>] [--flow <NAME>] [--no-fetch] [--materialize-conflicts] [--restore original|source|none] [--missing-branch skip|fail]` *(merge + ordered tier push)*
+- `mgit push [--branch <REF>] [--set-upstream] [--only-if-ahead | --always]` *(defaults to each repo's currently checked-out branch; pass `--branch <target>` to push a merge target branch)*
 - `mgit resume [--run-id <ID>]`
 - `mgit abort [--run-id <ID>]`
 - `mgit rename [--from-prefix <P>] [--to-prefix <R>] [--branches <LIST>] [--delete-remote]`
-- `mgit exec [--shell] -- <CMD> [ARGS...]` *(alias: `manual`)*
+- `mgit exec [--timeout <SECS>] [--shell] -- <CMD> [ARGS...]` *(alias: `manual`; no default timeout)*
 - `mgit config migrate [--write]`
 
 ### 5.2 Mode Auto-Detection & `color-eyre` Boundary

@@ -63,12 +63,53 @@ pub fn select_repos(
         *tier_slot = compute_tier(idx, repos, &name_to_idx, &mut states)?;
     }
 
-    // Validate explicit `--repos` names against configured repositories.
-    let explicit_repos: HashSet<&str> = filter.repos.iter().map(String::as_str).collect();
-    for requested in &filter.repos {
-        if !name_to_idx.contains_key(requested.as_str()) {
+    // Validate explicit `--repos` and `--exclude` names (comma-split + trimmed) against configured repositories.
+    let mut explicit_repos: HashSet<String> = HashSet::new();
+    if !filter.repos.is_empty() {
+        for raw in &filter.repos {
+            for part in raw.split(',') {
+                let requested = part.trim();
+                if requested.is_empty() {
+                    return Err(CoreError::InvalidArguments {
+                        detail: "--repos filter contains an empty repository name".to_string(),
+                    });
+                }
+                if !name_to_idx.contains_key(requested) {
+                    return Err(CoreError::InvalidArguments {
+                        detail: format!("unknown repository `{requested}` in --repos filter"),
+                    });
+                }
+                explicit_repos.insert(requested.to_string());
+            }
+        }
+        if explicit_repos.is_empty() {
             return Err(CoreError::InvalidArguments {
-                detail: format!("unknown repository `{requested}` in --repos filter"),
+                detail: "--repos filter must specify at least one repository name".to_string(),
+            });
+        }
+    }
+
+    let mut excluded_repos: HashSet<String> = HashSet::new();
+    if !filter.exclude.is_empty() {
+        for raw in &filter.exclude {
+            for part in raw.split(',') {
+                let excluded = part.trim();
+                if excluded.is_empty() {
+                    return Err(CoreError::InvalidArguments {
+                        detail: "--exclude filter contains an empty repository name".to_string(),
+                    });
+                }
+                if !name_to_idx.contains_key(excluded) {
+                    return Err(CoreError::InvalidArguments {
+                        detail: format!("unknown repository `{excluded}` in --exclude filter"),
+                    });
+                }
+                excluded_repos.insert(excluded.to_string());
+            }
+        }
+        if excluded_repos.is_empty() {
+            return Err(CoreError::InvalidArguments {
+                detail: "--exclude filter must specify at least one repository name".to_string(),
             });
         }
     }
@@ -82,15 +123,21 @@ pub fn select_repos(
         })?;
         Some(cfg)
     } else if explicit_repos.is_empty() {
-        loaded
-            .config
-            .profiles
-            .get(&loaded.config.workspace.default_profile)
+        let def_name = loaded.config.workspace.default_profile.trim();
+        if let Some(cfg) = loaded.config.profiles.get(def_name) {
+            Some(cfg)
+        } else if loaded.config.profiles.is_empty()
+            && (def_name.is_empty() || def_name == "default")
+        {
+            None
+        } else {
+            return Err(CoreError::InvalidArguments {
+                detail: format!("unknown default_profile `{def_name}` in workspace config"),
+            });
+        }
     } else {
         None
     };
-
-    let excluded_repos: HashSet<&str> = filter.exclude.iter().map(String::as_str).collect();
 
     let mut selected_with_order: Vec<(u32, usize, SelectedRepo)> = Vec::new();
     for (idx, repo) in repos.iter().enumerate() {

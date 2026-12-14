@@ -236,7 +236,7 @@ flowchart TD
 - **共享分层推送与独立 `push` 引擎（`crates/mgit-core/src/ops/push.rs`）**：
   - 抽象 `execute_tiered_push` 共享内核，供 `merge`、`resume` 与独立 `push` 复用：按 `effective_push_tier` 升序分批（`BTreeMap<u32, Vec<usize>>`），批内 `parallel_map` 有界并发推送，批间按 `tier_delay_secs` 延迟；若低层 tier 出现冲突或失败则立即阻断高层依赖仓库推送。
   - 实现 `RejectedPushPolicy::RebaseMergesOnce`：`NonFastForward` 拒绝后自动 `fetch` → 检查干净工作树 → 切至目标分支（标记 `switched_worktree = true`）→ `git rebase --rebase-merges <remote>/<target>` → 冲突则暂停并持久化可恢复检查点（退出码 `2`），成功则校验合并提交父母数（`parents.len() == 2`）并单次重试推送（标记 `PushStatus::RebasedAndPushed`）。
-  - 实现独立 `run_push`：支持 `--branch`、自动发现最近 `merge --no-push` 目标分支、`PushNoopPolicy::OnlyIfAhead` / `Always`、`--set-upstream`、`--dry-run` 及状态守恒还原。
+  - 实现独立 `run_push`：支持 `--branch`、`PushNoopPolicy::OnlyIfAhead` / `Always`、`--set-upstream`、`--dry-run` 及状态守恒还原。（*历史注：M3 初版曾支持无参自动发现最近合并目标分支；后续 V5 正式语义已收敛为：无参 `mgit push` 始终只推各仓当前检出分支，推送指定目标分支请显式传 `mgit push --branch <target>`。*）
 - **双轨合并引擎（`crates/mgit-core/src/ops/merge.rs`）**：
   - 统一实现 `run_merge`（零 `if prod` 业务特判，纯数据 `[flows]` 多步路由与 `--from`/`--to` 或交互选择同等处理）：
     1. 作用域过滤、锁获取（`dry_run && no_fetch` 走只读锁探测）、未完成可恢复检查点拦截（`WorkspaceLocked`，退出码 `5`）、前置 `InProgressOp` 检查。
@@ -252,8 +252,8 @@ flowchart TD
 
 ### 2. 实现思路与架构权衡
 
-- **检查点状态机与 `merge --no-push` 非阻塞语义**：只有产生真实需要人工/Agent 介入的冲突现场（物化 `MERGE_HEAD` 冲突或推送重试触发的 `RebaseConflict`）才将 `checkpoint.resumable` 置为 `true`；正常的 `merge --no-push` 以 `status = Succeeded, resumable = false, push_intent = false` 收口，确保紧随其后的独立 `mgit push` 或新的 `mgit merge` 不会被误拦。
-- **两步法（`merge --no-push` → 无参 `mgit push`）的目标分支无感衔接**：由于 `merge --no-push` 在 `HEAD != target` 场景下走零检出 `NoWorktree` 轨道，合并后所有仓库仍停留在 `feature` 分支（甚至带有脏文件）。若 `mgit push` 未传 `--branch` 时仅看当前检出分支，将误推 `feature` 而非刚刚合并好的 `prod`。因此我们在 `run_push` 中确立清晰优先级：显式 `--branch` > 最近成功完成的 `merge --no-push` 检查点 `target` > V5 `state.last_target` > 各仓当前检出分支，使 Scenario #10 在无额外参数下无缝衔接。
+- **检查点状态机与本地 `mgit merge` 非阻塞语义**：只有产生真实需要人工/Agent 介入的冲突现场（物化 `MERGE_HEAD` 冲突或推送重试触发的 `RebaseConflict`）才将 `checkpoint.resumable` 置为 `true`；正常的本地 `mgit merge` 以 `status = Succeeded, resumable = false, push_intent = false` 收口，确保紧随其后的独立 `mgit push` 或新的 `mgit merge` 不会被误拦。
+- **两步法（本地 `mgit merge` → `mgit push --branch <target>`）的目标分支衔接**：由于 `mgit merge` 在 `HEAD != target` 场景下走零检出 `NoWorktree` 轨道，合并后所有仓库仍停留在 `feature` 分支（甚至带有脏文件）。（*历史注：M3 初版曾尝试让无参 `mgit push` 自动猜上次合并目标分支；为避免用户日常执行 `mgit push` 时误推其他分支，V5 正式协议已改为无参 `mgit push` 固定推当前检出分支，两步法发布统一使用显式 `mgit push --branch <target>`。*）
 - **推送重试 `rebase --rebase-merges` 后的不变量适配**：当 `RejectedPushPolicy::RebaseMergesOnce` 触发 `git rebase --rebase-merges <remote>/<target>` 时，Git 会在新的远端 tip 之上重放侧分支提交并重建合并提交 `M'`，导致 `M'` 的第二父提交是重写后的新 OID，而非原始 `source_oid`（故 `merge-base --is-ancestor <source_oid> <M'>` 为假）。我们在 `RepoCheckpoint` 中记录 `rebased_on_push_retry = true`，在 Step 7 `verify_merge_invariants` 中对该类仓库改验 `commit_parents == 2`（并在测试中直接断言 `parents[0] == remote_tip` 且 `parents.len() == 2`），既不误报又严格守住合并拓扑语义。
 - **零外部依赖扩展**：全部检查点原子写、时间戳、分层延迟、JSONL 历史日志与并发执行均基于 Rust 标准库与既有 `serde`/`serde_json`，`crates/mgit-core/Cargo.toml` 零新增依赖。
 
@@ -413,21 +413,21 @@ mgit -C <workspace> commit \
   --json
 # 或通过临时文件传入避免命令行长度限制：--files-file /path/to/files.json
 
-# Step 3: 执行零检出本地合并但不推送，获取每个仓库的 changed_files、diff_stat 与 new_target_oid
+# Step 3: 执行零检出本地合并（`mgit merge` 始终只合本地不推送），获取每个仓库的 changed_files、diff_stat 与 new_target_oid
 mgit -C <workspace> merge \
   --from <source-branch> \
   --to <target-branch> \
-  --no-push \
   --json
-# 亦可通过配置中的纯数据路由执行：mgit -C <workspace> merge --flow <flow-name> --no-push --json
+# 亦可通过配置中的纯数据路由执行：mgit -C <workspace> merge --flow <flow-name> --json
+# 若无需中间停顿直接合并并分层推送，可使用：mgit -C <workspace> deploy --from <source-branch> --to <target-branch> -y --json
 
 # Step 4: [External Hooks — 归属外部 Skill / 编排层]
 # 基于 Step 3 JSON 中各仓的 repos[*].changed_files / diff_stat / new_target_oid
 # 执行任意外部前置校验、人工确认或门禁检查；若决定放弃，执行：
 #   mgit -C <workspace> abort --json
 
-# Step 5: 前置门禁全部通过后，按拓扑 push_tier 升序推送有新提交的仓库
-mgit -C <workspace> push --json
+# Step 5: 前置门禁全部通过后，显式指定目标分支按拓扑 push_tier 升序推送领先远端的仓库
+mgit -C <workspace> push --branch <target-branch> --json
 ```
 
 ### 2. 冲突物化、恢复与安全回滚协议
@@ -439,7 +439,6 @@ mgit -C <workspace> merge \
   --from <source-branch> \
   --to <target-branch> \
   --materialize-conflicts \
-  --no-push \
   --json
 # 仅冲突仓会切换至 <target-branch> 并进入 MERGE_HEAD，其余无冲突仓保持原分支不动。
 

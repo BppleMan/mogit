@@ -30,6 +30,10 @@ impl GitCmd {
         if condition { self.flag(flag) } else { self }
     }
 
+    pub fn end_of_options(self) -> Self {
+        self.flag("--end-of-options")
+    }
+
     pub fn arg(mut self, value: impl AsRef<OsStr>) -> Self {
         self.args.push(value.as_ref().to_os_string());
         self
@@ -84,6 +88,26 @@ impl GitCmd {
         self
     }
 
+    /// Appends pathspecs prefixed with `:(literal)` so glob/magic characters like `[id]` are
+    /// matched literally without exporting `GIT_LITERAL_PATHSPECS=1` to Git hooks.
+    pub fn literal_pathspecs_magic<I, S>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut iter = paths.into_iter().peekable();
+        if iter.peek().is_some() && !self.pathspecs_started {
+            self.args.push(OsString::from("--"));
+            self.pathspecs_started = true;
+        }
+        for path in iter {
+            let mut lit = OsString::from(":(literal)");
+            lit.push(path.as_ref());
+            self.args.push(lit);
+        }
+        self
+    }
+
     pub fn as_args(&self) -> &[OsString] {
         &self.args
     }
@@ -134,5 +158,27 @@ mod tests {
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
         assert_eq!(rendered, vec!["status", "--short"]);
+    }
+
+    #[test]
+    fn literal_pathspecs_magic_prefixes_each_path_without_global_flag() {
+        let cmd = GitCmd::new("commit")
+            .flag("--only")
+            .literal_pathspecs_magic(["pages/[id].tsx", "a.txt"]);
+        let rendered: Vec<String> = cmd
+            .into_args()
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            rendered,
+            vec![
+                "commit",
+                "--only",
+                "--",
+                ":(literal)pages/[id].tsx",
+                ":(literal)a.txt"
+            ]
+        );
     }
 }
