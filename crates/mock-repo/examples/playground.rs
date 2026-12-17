@@ -8,14 +8,14 @@ fn main() -> Result<(), MockRepoError> {
     let base_dir = env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/mgit-playground"));
+        .unwrap_or_else(|| PathBuf::from("/tmp/mogit-playground"));
 
     validate_target_dir(&base_dir)?;
     reset_dir(&base_dir)?;
 
     let ws = build_unified_playground(&base_dir)?;
 
-    println!("=== mgit 试用工作区已就绪 ===");
+    println!("=== mogit 试用工作区已就绪 ===");
     println!("工作区路径: {}", ws.root().display());
     println!("本地远端库: {}", ws.remotes_dir().display());
     println!("包含仓库  : core (tier 0) -> api (tier 1) -> gateway (tier 2), admin (tier 1)");
@@ -26,9 +26,9 @@ fn main() -> Result<(), MockRepoError> {
     Ok(())
 }
 
-const PLAYGROUND_MARKER: &str = ".mgit-playground";
-const PLAYGROUND_MARKER_V1: &str = "mgit-playground-v1\n";
-const PLAYGROUND_MARKER_LEGACY: &str = "mgit playground workspace\n";
+const PLAYGROUND_MARKER: &str = ".mogit-playground";
+const PLAYGROUND_MARKER_V1: &str = "mogit-playground-v1\n";
+const PLAYGROUND_MARKER_LEGACY: &str = "mogit playground workspace\n";
 
 fn has_valid_playground_marker(path: &Path) -> Result<bool, MockRepoError> {
     let marker = path.join(PLAYGROUND_MARKER);
@@ -223,7 +223,7 @@ last_profile = "default"
 
     // 1. core (tier 0):
     //    - prod & test start at init; master advances 2 commits; feature/auth branches off master (+1)
-    //    - bare remote `origin/test` advances 1 commit ahead (UNFETCHED) -> great for `mgit fetch` + diamond merge
+    //    - bare remote `origin/test` advances 1 commit ahead (UNFETCHED) -> great for `mogit fetch` + diamond merge
     //    - HEAD stays on `feature/auth` with an uncommitted dirty file `wip_draft.rs`
     let core = ws.repo("core")?;
     core.commit_file(

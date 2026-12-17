@@ -1,29 +1,33 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/git-wrapper",
-    "crates/mgit-core",
-    "crates/mgit-tui",
-    "crates/mgit-cli",
+    "crates/mogit-git",
+    "crates/mogit-core",
+    "crates/mogit-tui",
+    "crates/mogit-cli",
     "crates/mock-repo",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
 authors = ["BppleMan"]
+license = "Apache-2.0"
+repository = "https://github.com/BppleMan/mogit"
+homepage = "https://github.com/BppleMan/mogit"
+keywords = ["git", "multi-repo", "cli", "workspace", "polyrepo"]
+categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-git-wrapper = { path = "crates/git-wrapper" }
-mgit-core = { path = "crates/mgit-core" }
-mgit-tui = { path = "crates/mgit-tui" }
-mgit-cli = { path = "crates/mgit-cli" }
+mogit-git = { version = "0.1.0", path = "crates/mogit-git" }
+mogit-core = { version = "0.1.0", path = "crates/mogit-core" }
+mogit-tui = { version = "0.1.0", path = "crates/mogit-tui" }
+mogit-cli = { version = "0.1.0", path = "crates/mogit-cli" }
 mock-repo = { path = "crates/mock-repo" }
 
 clap = { version = "4.5.54", features = ["derive"] }
-color-eyre = "0.6.5"
 console = "0.16"
-indicatif = "0.18"
 inquire = "0.9.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
@@ -32,17 +36,36 @@ thiserror = "2.0"
 toml = "0.9.8"
 
 [package]
-name = "mgit"
+name = "mogit"
+description = "Multi-repository Git CLI for interactive terminal workflows and non-interactive AI agents"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/mogit"
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+exclude = [
+    ".claude/**",
+    ".idea/**",
+    "config.toml",
+    "docs/archive/**",
+]
+
+[[bin]]
+name = "mogit"
+path = "src/main.rs"
 
 [dependencies]
-mgit-cli.workspace = true
+mogit-cli.workspace = true
 
 [dev-dependencies]
-git-wrapper.workspace = true
-mgit-core.workspace = true
 mock-repo.workspace = true
+mogit-core.workspace = true
+mogit-git.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

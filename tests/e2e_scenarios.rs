@@ -1,12 +1,12 @@
-use git_wrapper::{GitRepo, InProgressOp, ProcessGitRunner};
 use mock_repo::MockWorkspace;
+use mogit_git::{GitRepo, InProgressOp, ProcessGitRunner};
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
 
-const MGIT_BIN: &str = env!("CARGO_BIN_EXE_mgit");
+const MOGIT_BIN: &str = env!("CARGO_BIN_EXE_mogit");
 
 struct CmdResult {
     exit_code: i32,
@@ -14,13 +14,13 @@ struct CmdResult {
     stderr: String,
 }
 
-fn run_mgit(cwd: &Path, args: &[&str]) -> CmdResult {
-    let output = Command::new(MGIT_BIN)
+fn run_mogit(cwd: &Path, args: &[&str]) -> CmdResult {
+    let output = Command::new(MOGIT_BIN)
         .arg("-C")
         .arg(cwd)
         .args(args)
         .output()
-        .expect("spawn mgit binary");
+        .expect("spawn mogit binary");
     CmdResult {
         exit_code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8(output.stdout).expect("stdout utf-8"),
@@ -28,8 +28,8 @@ fn run_mgit(cwd: &Path, args: &[&str]) -> CmdResult {
     }
 }
 
-fn run_mgit_json(cwd: &Path, args: &[&str]) -> (i32, Value) {
-    let res = run_mgit(cwd, args);
+fn run_mogit_json(cwd: &Path, args: &[&str]) -> (i32, Value) {
+    let res = run_mogit(cwd, args);
     assert!(
         !res.stdout.contains('\x1b'),
         "stdout must contain zero ANSI escape bytes for args {args:?}, got:\n{}",
@@ -113,9 +113,9 @@ fn scenario_01_zero_checkout_merge_while_dirty_on_feature() {
             .expect("dirty untracked");
     }
 
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "master", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "master", "--to", "prod"],
     );
     assert_eq!(code, 0);
     assert_eq!(json["status"], "succeeded");
@@ -164,9 +164,9 @@ fn scenario_02_head_equals_target_worktree_fallback() {
     repo.push("origin", "master").expect("push master");
     repo.checkout("prod").expect("checkout prod");
 
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "master", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "master", "--to", "prod"],
     );
     assert_eq!(code, 0);
     assert_eq!(json["status"], "succeeded");
@@ -216,9 +216,10 @@ fn scenario_03_partial_repo_missing_source_branch_skip_and_fail() {
         .collect();
 
     // 1. `--missing-branch fail` -> exit 3, zero mutations
-    let (fail_code, fail_json) = run_mgit_json(
+    let (fail_code, fail_json) = run_mogit_json(
         ws.root(),
         &[
+            "--json",
             "deploy",
             "--from",
             "feature/x",
@@ -226,7 +227,6 @@ fn scenario_03_partial_repo_missing_source_branch_skip_and_fail() {
             "prod",
             "--missing-branch",
             "fail",
-            "--json",
         ],
     );
     assert_eq!(fail_code, 3);
@@ -241,9 +241,9 @@ fn scenario_03_partial_repo_missing_source_branch_skip_and_fail() {
     );
 
     // 2. Default `skip` -> exit 0, 2 merged & pushed, 3 skipped & NOT pushed
-    let (skip_code, skip_json) = run_mgit_json(
+    let (skip_code, skip_json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "feature/x", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "feature/x", "--to", "prod"],
     );
     assert_eq!(skip_code, 0);
     assert_eq!(skip_json["summary"]["succeeded"], 2);
@@ -292,9 +292,9 @@ fn scenario_04_already_merged_skip_and_not_pushed() {
     let prod_before = repo.rev_parse("prod").expect("oid");
     repo.checkout("feature").expect("back to feature");
 
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "feature", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "feature", "--to", "prod"],
     );
     assert_eq!(code, 0);
     assert_eq!(json["summary"]["skipped"], 1);
@@ -322,9 +322,9 @@ fn scenario_05_unrelated_histories_exit_3_zero_mutations() {
     repo.push_set_upstream("origin", "orphan-x")
         .expect("push orphan");
 
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "orphan-x", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "orphan-x", "--to", "prod"],
     );
     assert_eq!(code, 3);
     assert_eq!(json["status"], "blocked");
@@ -366,9 +366,9 @@ fn scenario_06_cherry_pick_content_equivalence_clean_no_tree_change() {
     repo.checkout("feature").expect("feature");
 
     // 1. Default `no_tree_change = "warn_skip"` -> exit 0, skipped with warning, NOT pushed
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "feature", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "feature", "--to", "prod"],
     );
     assert_eq!(code, 0);
     let r = find_repo(&json, "alpha");
@@ -379,7 +379,7 @@ fn scenario_06_cherry_pick_content_equivalence_clean_no_tree_change() {
     assert_eq!(repo.rev_parse("prod").expect("oid"), prod_before);
 
     // 2. `no_tree_change = "fail"` -> exit 3, blocked, zero mutations
-    let cfg_path = ws.root().join(".mgit/config.toml");
+    let cfg_path = ws.root().join(".mogit/config.toml");
     let orig_cfg = fs::read_to_string(&cfg_path).expect("read cfg");
     fs::write(
         &cfg_path,
@@ -389,9 +389,9 @@ fn scenario_06_cherry_pick_content_equivalence_clean_no_tree_change() {
         ),
     )
     .expect("write fail policy");
-    let (fail_code, fail_json) = run_mgit_json(
+    let (fail_code, fail_json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "feature", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "feature", "--to", "prod"],
     );
     assert_eq!(fail_code, 3);
     assert_eq!(fail_json["status"], "blocked");
@@ -409,9 +409,9 @@ fn scenario_06_cherry_pick_content_equivalence_clean_no_tree_change() {
         ),
     )
     .expect("write merge policy");
-    let (merge_code, merge_json) = run_mgit_json(
+    let (merge_code, merge_json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "feature", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "feature", "--to", "prod"],
     );
     assert_eq!(merge_code, 0);
     let r_merge = find_repo(&merge_json, "alpha");
@@ -461,9 +461,9 @@ fn scenario_07_predicted_conflict_halts_pre_mutation_exit_2() {
     let r2_prod_before = r2.rev_parse("prod").expect("oid");
     let r3_prod_before = ws.repo("r3").expect("r3").rev_parse("prod").expect("oid");
 
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "master", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "master", "--to", "prod"],
     );
     assert_eq!(code, 2);
     assert_eq!(json["status"], "paused_for_intervention");
@@ -526,16 +526,16 @@ fn scenario_08_materialize_conflict_and_resume_restores_branch() {
     r2.checkout_new_branch("feature").expect("feature");
 
     // 1. Materialize conflict
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
         &[
+            "--json",
             "deploy",
             "--from",
             "master",
             "--to",
             "prod",
             "--materialize-conflicts",
-            "--json",
         ],
     );
     assert_eq!(code, 2);
@@ -563,7 +563,7 @@ fn scenario_08_materialize_conflict_and_resume_restores_branch() {
             .status()
             .expect("st")
             .in_progress,
-        Some(git_wrapper::InProgressOp::Merging)
+        Some(mogit_git::InProgressOp::Merging)
     );
 
     // 2. Resolve conflict in r2 and stage
@@ -572,7 +572,7 @@ fn scenario_08_materialize_conflict_and_resume_restores_branch() {
     r2.stage(&["src/conflict.txt"]).expect("stage");
 
     // 3. Resume -> merges remaining repos, pushes all 3, restores r2 back to feature
-    let (resume_code, resume_json) = run_mgit_json(ws.root(), &["resume", "--json"]);
+    let (resume_code, resume_json) = run_mogit_json(ws.root(), &["--json", "deploy", "--resume"]);
     assert_eq!(resume_code, 0);
     assert_eq!(resume_json["status"], "succeeded");
     assert_eq!(resume_json["summary"]["succeeded"], 3);
@@ -597,7 +597,7 @@ fn scenario_08_materialize_conflict_and_resume_restores_branch() {
 #[test]
 fn scenario_09_abort_safety_and_already_pushed_protection() {
     // Subcase A: r1 locally merged (unpushed) + r2 materialized MERGE_HEAD conflict on `prod`
-    // -> `mgit abort --json` aborts r2, resets r1's local `prod` ref to prev_target_oid, and restores r2 to `feature`.
+    // -> `mogit abort --json` aborts r2, resets r1's local `prod` ref to prev_target_oid, and restores r2 to `feature`.
     {
         let ws = MockWorkspace::builder()
             .with_repos(["r1", "r2"])
@@ -624,16 +624,17 @@ fn scenario_09_abort_safety_and_already_pushed_protection() {
         r2.checkout_new_branch("feature").expect("r2 feature");
 
         // Materialize conflict on r2 (switches r2 to `prod` in MERGE_HEAD state)
-        let (m_code, _) = run_mgit_json(
+        let (m_code, _) = run_mogit_json(
             ws.root(),
             &[
-                "merge",
+                "--json",
+                "deploy",
+                "--local-only",
                 "--from",
                 "master",
                 "--to",
                 "prod",
                 "--materialize-conflicts",
-                "--json",
             ],
         );
         assert_eq!(m_code, 2);
@@ -647,7 +648,7 @@ fn scenario_09_abort_safety_and_already_pushed_protection() {
         // Perform local unpushed no-worktree merge on r1 and record it in the active checkpoint
         let r1_gw = GitRepo::open(r1.path(), ProcessGitRunner).expect("open r1");
         let r1_outcome = r1_gw
-            .merge_no_worktree(git_wrapper::NoWorktreeMergeOpts {
+            .merge_no_worktree(mogit_git::NoWorktreeMergeOpts {
                 source_ref: "refs/heads/master".to_string(),
                 target_branch: "prod".to_string(),
                 message: "Merge master into prod".to_string(),
@@ -656,14 +657,14 @@ fn scenario_09_abort_safety_and_already_pushed_protection() {
             .expect("local merge r1");
         assert_ne!(r1.rev_parse("prod").expect("oid"), r1_prod_before);
 
-        let mut cp = mgit_core::load_checkpoint(ws.root(), None).expect("load cp");
+        let mut cp = mogit_core::load_checkpoint(ws.root(), None).expect("load cp");
         let r1_cp = cp.repos.iter_mut().find(|r| r.name == "r1").expect("r1 cp");
-        r1_cp.new_target_oid = Some(r1_outcome.new_target_oid.to_string());
-        r1_cp.state = mgit_core::RepoCheckpointState::Merged;
-        r1_cp.push_status = mgit_core::PushStatus::NotRequested;
-        mgit_core::save_checkpoint(ws.root(), &cp).expect("save cp");
+        r1_cp.new_target_oid = Some(r1_outcome.new_target_oid);
+        r1_cp.state = mogit_core::RepoCheckpointState::Merged;
+        r1_cp.push_status = mogit_core::PushStatus::NotRequested;
+        mogit_core::save_checkpoint(ws.root(), &cp).expect("save cp");
 
-        let (a_code, a_json) = run_mgit_json(ws.root(), &["abort", "--json"]);
+        let (a_code, a_json) = run_mogit_json(ws.root(), &["--json", "deploy", "--abort"]);
         assert_eq!(a_code, 0);
         assert_eq!(a_json["status"], "aborted");
         assert_eq!(find_repo(&a_json, "r1")["action"], "aborted");
@@ -752,16 +753,16 @@ used_branches = []
         .expect("advance remote");
 
         // Deploy with --no-fetch so r1 pushes (tier 0) and r2 hits NonFastForward -> RebaseConflict (tier 1)
-        let (m_code, m_json) = run_mgit_json(
+        let (m_code, m_json) = run_mogit_json(
             ws.root(),
             &[
+                "--json",
                 "deploy",
                 "--from",
                 "master",
                 "--to",
                 "prod",
                 "--no-fetch",
-                "--json",
             ],
         );
         assert_eq!(m_code, 2);
@@ -769,7 +770,7 @@ used_branches = []
         assert_eq!(find_repo(&m_json, "r2")["action"], "paused_conflict");
         let r1_pushed_oid = r1.rev_parse("prod").expect("r1 pushed oid");
 
-        let (a_code, a_json) = run_mgit_json(ws.root(), &["abort", "--json"]);
+        let (a_code, a_json) = run_mogit_json(ws.root(), &["--json", "deploy", "--abort"]);
         assert_eq!(a_code, 0);
         let r1_ab = find_repo(&a_json, "r1");
         let r2_ab = find_repo(&a_json, "r2");
@@ -871,12 +872,21 @@ used_branches = []
     let app_remote_before =
         bare_rev_parse(ws.bare_remote_path("app").expect("bare"), "refs/heads/prod");
 
-    // Step 1: local-only `merge`
-    let (m_code, m_json) = run_mgit_json(
+    // Step 1: `deploy --prepare` freezes local merges without pushing
+    let (m_code, m_json) = run_mogit_json(
         ws.root(),
-        &["merge", "--from", "master", "--to", "prod", "--json"],
+        &[
+            "--json",
+            "deploy",
+            "--prepare",
+            "--from",
+            "master",
+            "--to",
+            "prod",
+        ],
     );
     assert_eq!(m_code, 0);
+    assert_eq!(m_json["checkpoint"]["resumable"], true);
     let base_local = ws
         .repo("base")
         .expect("base")
@@ -918,8 +928,32 @@ used_branches = []
         app_remote_before
     );
 
-    // Step 2: standalone `mgit push --branch prod --jsonl` verifies real-time ascending tier execution order + JSON envelope
-    let p_out = run_mgit(ws.root(), &["push", "--branch", "prod", "--jsonl"]);
+    #[cfg(unix)]
+    let push_order_log = {
+        use std::os::unix::fs::PermissionsExt;
+        let log_path = ws.root().join("push_order.log");
+        for name in ["base", "mid", "app"] {
+            let hook = ws
+                .bare_remote_path(name)
+                .expect("bare")
+                .join("hooks/pre-receive");
+            fs::write(
+                &hook,
+                format!(
+                    "#!/bin/sh\necho {name} >> '{}'\nexit 0\n",
+                    log_path.display()
+                ),
+            )
+            .expect("write pre-receive");
+            let mut perms = fs::metadata(&hook).expect("meta").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&hook, perms).expect("chmod");
+        }
+        log_path
+    };
+
+    // Step 2: `mogit --jsonl deploy --resume` verifies ascending `push_tier` execution order + JSON envelope
+    let p_out = run_mogit(ws.root(), &["--jsonl", "deploy", "--resume"]);
     assert_eq!(p_out.exit_code, 0, "stderr: {}", p_out.stderr);
     let p_stdout = p_out.stdout;
     assert!(!p_stdout.contains('\x1b'));
@@ -930,10 +964,19 @@ used_branches = []
         .collect();
     let pushed_order: Vec<&str> = events
         .iter()
-        .filter(|e| e["event"] == "repo_finished" && e["repo"]["action"] == "pushed")
+        .filter(|e| e["event"] == "repo_finished" && e["repo"]["push_status"] == "pushed")
         .map(|e| e["repo"]["name"].as_str().expect("repo name"))
         .collect();
     assert_eq!(pushed_order, vec!["base", "app"]);
+    #[cfg(unix)]
+    {
+        let actual_remote_order: Vec<String> = fs::read_to_string(&push_order_log)
+            .expect("read push_order.log")
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(actual_remote_order, vec!["base", "app"]);
+    }
 
     let p_json = &events.last().expect("run_finished")["envelope"];
     let repos_arr = p_json["repos"].as_array().expect("repos");
@@ -942,13 +985,13 @@ used_branches = []
         .map(|r| r["push_tier"].as_u64().expect("tier"))
         .collect();
     assert_eq!(tiers, vec![0, 1, 2]);
-    assert_eq!(find_repo(p_json, "base")["action"], "pushed");
+    assert_eq!(find_repo(p_json, "base")["push_status"], "pushed");
     assert_eq!(find_repo(p_json, "mid")["action"], "skipped");
     assert_eq!(
         find_repo(p_json, "mid")["push_status"],
-        "skipped_up_to_date"
+        "skipped_not_merged"
     );
-    assert_eq!(find_repo(p_json, "app")["action"], "pushed");
+    assert_eq!(find_repo(p_json, "app")["push_status"], "pushed");
 
     assert_eq!(
         bare_rev_parse(
@@ -987,16 +1030,16 @@ fn scenario_11_push_non_fast_forward_rebase_merges_once_recovery() {
         .advance_remote_branch("alpha", "prod", "docs/hotfix.md", "hotfix\n", "hotfix")
         .expect("advance remote");
 
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
         &[
+            "--json",
             "deploy",
             "--from",
             "master",
             "--to",
             "prod",
             "--no-fetch",
-            "--json",
         ],
     );
     assert_eq!(code, 0);
@@ -1031,35 +1074,50 @@ fn scenario_12_utf8_chinese_branches_and_spaced_filenames() {
     repo.write_file("文档/测试 文件.txt", "你好世界\n")
         .expect("write utf8 file");
 
-    let (st_code, st_json) = run_mgit_json(ws.root(), &["status", "--json"]);
+    let (st_code, st_json) = run_mogit_json(ws.root(), &["--json", "status"]);
     assert_eq!(st_code, 0);
     assert_eq!(
         find_repo(&st_json, "alpha")["after"]["dirty_files"],
         serde_json::json!(["文档/测试 文件.txt"])
     );
 
-    let (cm_code, cm_json) = run_mgit_json(
+    let (add_code, add_json) = run_mogit_json(
         ws.root(),
         &[
+            "--repos",
+            "alpha",
+            "--json",
+            "add",
+            "--",
+            "文档/测试 文件.txt",
+        ],
+    );
+    assert_eq!(add_code, 0);
+    assert_eq!(find_repo(&add_json, "alpha")["action"], "ok");
+
+    let (cm_code, cm_json) = run_mogit_json(
+        ws.root(),
+        &[
+            "--repos",
+            "alpha",
+            "--json",
             "commit",
             "-m",
             "chore: 提交中文文件",
-            "--files-json",
-            r#"{"alpha":["文档/测试 文件.txt"]}"#,
-            "--json",
         ],
     );
     assert_eq!(cm_code, 0);
     assert_eq!(find_repo(&cm_json, "alpha")["action"], "committed");
 
     assert_eq!(
-        mgit_core::common_prefix(&["fs-feature/中文一", "fs-feature/中文二"]),
+        mogit_core::common_prefix(&["fs-feature/中文一", "fs-feature/中文二"]),
         "fs-feature/中文"
     );
 
-    let (rn_code, rn_json) = run_mgit_json(
+    let (rn_code, rn_json) = run_mogit_json(
         ws.root(),
         &[
+            "--json",
             "rename",
             "--branches",
             "fs-feature/中文一,fs-feature/中文二",
@@ -1067,7 +1125,6 @@ fn scenario_12_utf8_chinese_branches_and_spaced_filenames() {
             "fs-feature/中文",
             "--to-prefix",
             "release/版本",
-            "--json",
         ],
     );
     assert_eq!(rn_code, 0);
@@ -1083,13 +1140,16 @@ fn scenario_12_utf8_chinese_branches_and_spaced_filenames() {
 }
 
 #[test]
-fn scenario_13_legacy_v0_to_v4_readonly_compat_and_config_migrate_write() {
+fn scenario_13_legacy_v0_to_v4_auto_migration_dry_run_parallel_and_unrelated_config() {
     let versions = ["V0", "V1", "V2", "V3", "V4"];
     for ver in versions {
         let ws = MockWorkspace::builder()
             .with_repos(["alpha", "beta"])
             .build()
             .expect("build ws");
+        for name in ["alpha", "beta"] {
+            setup_branch_pair(&ws, name, "prod");
+        }
         let cfg_path = match ver {
             "V0" => ws.write_legacy_config_v0("master", "prod").expect("v0"),
             "V1" => ws
@@ -1115,34 +1175,73 @@ fn scenario_13_legacy_v0_to_v4_readonly_compat_and_config_migrate_write() {
         };
         let original_bytes = fs::read(&cfg_path).expect("read legacy cfg");
 
-        let (st_code, st_json) = run_mgit_json(ws.root(), &["status", "--json"]);
-        assert_eq!(st_code, 0, "status failed for {ver}");
-        assert_eq!(st_json["workspace"]["config_source"], "config.toml");
-
-        let (mig_code, mig_json) = run_mgit_json(ws.root(), &["config", "migrate", "--json"]);
-        assert_eq!(mig_code, 0, "preview migrate failed for {ver}");
-        assert_eq!(mig_json["status"], "planned");
-
-        // Strictly zero disk writes on read-only status & preview migrate
+        // 1. `--dry-run` on legacy V0-V4 workspace performs in-memory migration with ZERO disk writes!
+        let (dry_code, dry_json) = run_mogit_json(
+            ws.root(),
+            &["--dry-run", "--json", "deploy", "--flow", "prod"],
+        );
+        assert_eq!(dry_code, 0, "dry-run deploy --flow prod failed for {ver}");
+        assert_eq!(dry_json["status"], "planned");
+        assert_eq!(dry_json["workspace"]["config_source"], "config.toml");
         assert_eq!(fs::read(&cfg_path).expect("re-read"), original_bytes);
-        assert!(!ws.root().join(".mgit").join("config.toml").exists());
+        assert!(!ws.root().join(".mogit").exists());
 
+        // 2. First normal command (`status`, or concurrent parallel `status` on V4) automatically
+        //    migrates `config.toml` -> `.mogit/config.toml` and deletes `config.toml` (no `.bak`)!
         if ver == "V4" {
-            let (w_code, w_json) =
-                run_mgit_json(ws.root(), &["config", "migrate", "--write", "--json"]);
-            assert_eq!(w_code, 0);
-            assert_eq!(w_json["status"], "succeeded");
-            assert!(ws.root().join(".mgit").join("config.toml").exists());
-            assert!(!cfg_path.exists());
-            let backup = ws.root().join("config.toml.bak");
-            assert!(backup.exists());
-            assert_eq!(fs::read(&backup).expect("read bak"), original_bytes);
+            std::thread::scope(|s| {
+                let mut children = Vec::new();
+                for _ in 0..4 {
+                    children.push(s.spawn(|| run_mogit_json(ws.root(), &["--json", "status"])));
+                }
+                for h in children {
+                    let (c, j) = h.join().expect("join parallel mogit");
+                    assert_eq!(c, 0, "parallel open on V4 failed: {j}");
+                    assert_eq!(j["workspace"]["config_source"], ".mogit/config.toml");
+                }
+            });
+        } else {
+            let (st_code, st_json) = run_mogit_json(ws.root(), &["--json", "status"]);
+            assert_eq!(st_code, 0, "status failed for {ver}");
+            assert_eq!(st_json["workspace"]["config_source"], ".mogit/config.toml");
+        }
 
-            let (post_code, post_json) = run_mgit_json(ws.root(), &["status", "--json"]);
-            assert_eq!(post_code, 0);
-            assert_eq!(post_json["workspace"]["config_source"], ".mgit/config.toml");
+        let dot_mogit_cfg = ws.root().join(".mogit").join("config.toml");
+        assert!(
+            dot_mogit_cfg.is_file(),
+            "expected .mogit/config.toml for {ver}"
+        );
+        assert!(
+            !cfg_path.exists(),
+            "legacy config.toml must be removed for {ver}"
+        );
+        assert!(
+            !ws.root().join("config.toml.bak").exists(),
+            "config.toml.bak must NOT be created for {ver}"
+        );
+        let migrated_toml = fs::read_to_string(&dot_mogit_cfg).expect("read migrated v5");
+        assert!(migrated_toml.contains("[[flows.prod.steps]]"));
+        let reloaded_v5 = mogit_core::load_workspace_config(ws.root()).expect("reload migrated v5");
+        assert_eq!(reloaded_v5.config.flows["prod"].steps[0].from, "master");
+        assert_eq!(reloaded_v5.config.flows["prod"].steps[0].to, "prod");
+        if ver == "V4" {
+            assert_eq!(reloaded_v5.config.state.used_branches, vec!["feat/a"]);
         }
     }
+
+    // 3. Unrelated application `config.toml` in root is NEVER claimed or deleted!
+    let app_dir = TempDir::new().expect("app dir");
+    let app_cfg = app_dir.path().join("config.toml");
+    let app_raw = "[http]\nlisten = \"0.0.0.0:3000\"\nworkers = 4\n";
+    fs::write(&app_cfg, app_raw).expect("write app config.toml");
+    let (code, json) = run_mogit_json(app_dir.path(), &["--json", "status"]);
+    assert_eq!(code, 1);
+    assert_eq!(json["status"], "failed");
+    assert_eq!(
+        fs::read_to_string(&app_cfg).expect("app cfg intact"),
+        app_raw
+    );
+    assert!(!app_dir.path().join(".mogit").exists());
 }
 
 #[test]
@@ -1155,7 +1254,7 @@ fn scenario_14_workspace_lock_contention_exits_5_json() {
         .expect("write v5");
     setup_branch_pair(&ws, "alpha", "prod");
 
-    let lock_path = ws.root().join(".mgit").join("lock");
+    let lock_path = ws.root().join(".mogit").join("lock");
     let lock_file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -1165,34 +1264,46 @@ fn scenario_14_workspace_lock_contention_exits_5_json() {
         .expect("open lock");
     lock_file.try_lock().expect("acquire OS exclusive lock");
 
-    // Spawn real mgit child process while parent holds OS lock
-    let (code, json) = run_mgit_json(
+    // Spawn real mogit child process while parent holds OS lock (both deploy & passthrough exit 5)
+    let (code, json) = run_mogit_json(
         ws.root(),
-        &["deploy", "--from", "master", "--to", "prod", "--json"],
+        &["--json", "deploy", "--from", "master", "--to", "prod"],
     );
     assert_eq!(code, 5);
     assert_eq!(json["status"], "failed");
     assert_eq!(json["issues"][0]["code"], "workspace_locked");
 
+    let (st_locked_code, st_locked_json) = run_mogit_json(ws.root(), &["--json", "status"]);
+    assert_eq!(st_locked_code, 5);
+    assert_eq!(st_locked_json["issues"][0]["code"], "workspace_locked");
+
     drop(lock_file);
 
-    let (st_code, _) = run_mgit_json(ws.root(), &["status", "--json"]);
+    let (st_code, _) = run_mogit_json(ws.root(), &["--json", "status"]);
     assert_eq!(st_code, 0);
 }
 
 #[test]
 fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
-    // 1. `init` success + error (already exists)
+    // 1. `setup` success + error (already exists without -y) + `init --scan` migration guard
     let init_ws = MockWorkspace::builder()
         .with_repos(["alpha", "beta"])
         .build()
         .expect("init ws");
-    let (c, j) = run_mgit_json(init_ws.root(), &["init", "--scan", "--yes", "--json"]);
+    let (c, j) = run_mogit_json(init_ws.root(), &["--yes", "--json", "setup", "--scan"]);
     assert_eq!(c, 0);
-    assert_eq!(j["command"], "init");
-    let (c, j) = run_mgit_json(init_ws.root(), &["init", "--scan", "--json"]);
+    assert_eq!(j["command"], "setup");
+    let (c, j) = run_mogit_json(init_ws.root(), &["--json", "setup", "--scan"]);
     assert_eq!(c, 4);
     assert_eq!(j["status"], "failed");
+    let (c, j) = run_mogit_json(init_ws.root(), &["--json", "init", "--scan"]);
+    assert_eq!(c, 4);
+    assert!(
+        j["issues"][0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("mogit setup --scan")
+    );
 
     // Prepare main multi-repo workspace for all remaining subcommands
     let ws = MockWorkspace::builder()
@@ -1205,23 +1316,36 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
         setup_branch_pair(&ws, name, "prod");
     }
 
-    // 2. `status` success + error (missing config in empty dir)
-    let (c, j) = run_mgit_json(ws.root(), &["status", "--json"]);
+    // 2. `status` passthrough success + missing config hint + suffix `--json` passed to git (NOT mogit JSON mode!)
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "status"]);
     assert_eq!(c, 0);
     assert_eq!(j["command"], "status");
     let empty_dir = TempDir::new().expect("empty dir");
-    let (c, j) = run_mgit_json(empty_dir.path(), &["status", "--json"]);
+    let (c, j) = run_mogit_json(empty_dir.path(), &["--json", "status"]);
     assert_eq!(c, 1);
     assert_eq!(j["status"], "failed");
+    assert!(
+        j["issues"][0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("mogit setup --scan")
+    );
+    let suffix_json = run_mogit(ws.root(), &["status", "--json"]);
+    assert_ne!(suffix_json.exit_code, 0);
+    assert!(
+        serde_json::from_str::<Value>(&suffix_json.stdout).is_err(),
+        "suffix `--json` after `status` must NOT enter mogit JSON mode: {}",
+        suffix_json.stdout
+    );
 
-    // 3. `fetch` success + error (unknown remote)
-    let (c, j) = run_mgit_json(ws.root(), &["fetch", "--json"]);
+    // 3. `fetch` passthrough success + unknown remote error (exit 1)
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "fetch"]);
     assert_eq!(c, 0);
     assert_eq!(j["command"], "fetch");
-    let (c, _) = run_mgit_json(ws.root(), &["fetch", "--remote", "nonexistent", "--json"]);
+    let (c, _) = run_mogit_json(ws.root(), &["--json", "fetch", "nonexistent"]);
     assert_eq!(c, 1);
 
-    // 4. `switch` success + error (missing branch arg in non-interactive mode)
+    // 4. `switch` & `checkout -- <path>` passthrough adapters
     ws.repo("alpha")
         .expect("alpha")
         .create_branch("dev")
@@ -1230,39 +1354,64 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
         .expect("beta")
         .create_branch("dev")
         .expect("dev");
-    let (c, j) = run_mgit_json(ws.root(), &["switch", "dev", "--json"]);
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "switch", "dev"]);
     assert_eq!(c, 0);
     assert_eq!(j["command"], "switch");
-    let (c, j) = run_mgit_json(ws.root(), &["switch", "--json"]);
-    assert_eq!(c, 4);
-    assert_eq!(j["issues"][0]["code"], "non_interactive_required");
+    assert_eq!(find_repo(&j, "alpha")["action"], "switched");
+    let (c, _) = run_mogit_json(ws.root(), &["--json", "switch"]);
+    assert_eq!(c, 1);
+    ws.repo("alpha")
+        .expect("alpha")
+        .write_file("README.md", "dirty restore\n")
+        .expect("dirty readme");
+    let (co_c, co_j) = run_mogit_json(
+        ws.root(),
+        &["--repos", "alpha", "--json", "checkout", "--", "README.md"],
+    );
+    assert_eq!(co_c, 0);
+    assert_eq!(
+        find_repo(&co_j, "alpha")["action"],
+        "ok",
+        "path restore `checkout -- README.md` must NOT report `switched`"
+    );
 
-    // 5. `commit` success + error (missing --files-json/--files-file -> exit 4)
+    // 5. `add` + `commit` passthrough success + `commit` without `-m` failing via `GIT_EDITOR=false`
     ws.repo("alpha")
         .expect("alpha")
         .write_file("note.txt", "hello\n")
         .expect("write");
-    let (c, j) = run_mgit_json(
+    let (c, _) = run_mogit_json(
         ws.root(),
-        &[
-            "commit",
-            "-m",
-            "chore: note",
-            "--files-json",
-            r#"{"alpha":["note.txt"]}"#,
-            "--json",
-        ],
+        &["--repos", "alpha", "--json", "add", "note.txt"],
+    );
+    assert_eq!(c, 0);
+    let (c, j) = run_mogit_json(
+        ws.root(),
+        &["--repos", "alpha", "--json", "commit", "-m", "chore: note"],
     );
     assert_eq!(c, 0);
     assert_eq!(j["command"], "commit");
-    let (c, j) = run_mgit_json(
-        ws.root(),
-        &["commit", "-m", "chore: missing files", "--json"],
-    );
-    assert_eq!(c, 4);
-    assert_eq!(j["issues"][0]["code"], "invalid_arguments");
+    assert_eq!(find_repo(&j, "alpha")["action"], "committed");
 
-    // 6. `merge` success + error (missing --from/--to in non-interactive -> exit 4)
+    ws.repo("alpha")
+        .expect("alpha")
+        .write_file("note2.txt", "needs editor\n")
+        .expect("write note2");
+    ws.repo("alpha")
+        .expect("alpha")
+        .stage(&["note2.txt"])
+        .expect("stage note2");
+    let (c, _) = run_mogit_json(ws.root(), &["--repos", "alpha", "--json", "commit"]);
+    assert_eq!(
+        c, 1,
+        "captured commit without -m must fail via GIT_EDITOR=false"
+    );
+    ws.repo("alpha")
+        .expect("alpha")
+        .run_git(&["reset", "--hard", "HEAD"])
+        .expect("clean note2");
+
+    // 6. `deploy --local-only` success + missing `--from/--to` in non-interactive -> exit 4
     ws.repo("alpha")
         .expect("alpha")
         .checkout("master")
@@ -1275,29 +1424,40 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
         .expect("alpha")
         .push("origin", "master")
         .expect("p");
-    let (c, j) = run_mgit_json(
+    let (c, j) = run_mogit_json(
         ws.root(),
-        &["merge", "--from", "master", "--to", "prod", "--json"],
+        &[
+            "--json",
+            "deploy",
+            "--local-only",
+            "--from",
+            "master",
+            "--to",
+            "prod",
+        ],
     );
     assert_eq!(c, 0);
-    assert_eq!(j["command"], "merge");
-    let (c, j) = run_mgit_json(ws.root(), &["merge", "--json"]);
+    assert_eq!(j["command"], "deploy");
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "deploy", "--local-only"]);
     assert_eq!(c, 4);
     assert_eq!(j["issues"][0]["code"], "non_interactive_required");
 
-    // 7. `push` success + error (unknown profile -> exit 4)
-    let (c, j) = run_mgit_json(ws.root(), &["push", "--json"]);
+    // 7. `push` passthrough success + prefix `--dry-run` rejection (exit 4) + unknown `--profile` (exit 4)
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "push", "origin", "prod"]);
     assert_eq!(c, 0);
     assert_eq!(j["command"], "push");
-    let (c, j) = run_mgit_json(
+    let (c, j) = run_mogit_json(ws.root(), &["--dry-run", "--json", "push"]);
+    assert_eq!(c, 4);
+    assert_eq!(j["issues"][0]["code"], "invalid_arguments");
+    let (c, j) = run_mogit_json(
         ws.root(),
-        &["push", "--profile", "no-such-profile", "--json"],
+        &["--profile", "no-such-profile", "--json", "push"],
     );
     assert_eq!(c, 4);
     assert_eq!(j["issues"][0]["code"], "invalid_arguments");
 
-    // 8. `resume` error (not resumable / no checkpoint) + success via materialized conflict
-    let (c, j) = run_mgit_json(ws.root(), &["resume", "--json"]);
+    // 8. `deploy --resume` error (not resumable / no checkpoint) + success via materialized conflict
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "deploy", "--resume"]);
     assert_eq!(c, 4);
     assert_eq!(j["status"], "failed");
 
@@ -1318,16 +1478,17 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
         .expect("reset");
     r_alpha.push("origin", "master").expect("pm");
     r_alpha.push_set_upstream("origin", "prod").expect("pp");
-    let (c, _) = run_mgit_json(
+    let (c, _) = run_mogit_json(
         resume_ws.root(),
         &[
-            "merge",
+            "--json",
+            "deploy",
+            "--local-only",
             "--from",
             "master",
             "--to",
             "prod",
             "--materialize-conflicts",
-            "--json",
         ],
     );
     assert_eq!(c, 2);
@@ -1335,29 +1496,44 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
         .write_file("c.txt", "line 1: resolved\nline 2: shared\n")
         .expect("resolve");
     r_alpha.stage(&["c.txt"]).expect("stage");
-    let (c, j) = run_mgit_json(resume_ws.root(), &["resume", "--json"]);
+    let (c, j) = run_mogit_json(resume_ws.root(), &["--json", "deploy", "--resume"]);
     assert_eq!(c, 0);
     assert_eq!(j["command"], "resume");
 
-    // 9. `abort` success + error (missing run_id)
-    let (c, j) = run_mgit_json(resume_ws.root(), &["abort", "--json"]);
+    // 9. `deploy --abort` success + error (missing run_id) + retired `manual` passthrough note
+    let (c, j) = run_mogit_json(resume_ws.root(), &["--json", "deploy", "--abort"]);
     assert_eq!(c, 0);
     assert_eq!(j["command"], "abort");
-    let (c, j) = run_mgit_json(
+    let (c, j) = run_mogit_json(
         resume_ws.root(),
-        &["abort", "--run-id", "20990101-000000-ffff", "--json"],
+        &[
+            "--json",
+            "deploy",
+            "--abort",
+            "--run-id",
+            "20990101-000000-ffff",
+        ],
     );
     assert_eq!(c, 1);
     assert_eq!(j["status"], "failed");
+    let (c, j) = run_mogit_json(ws.root(), &["--repos", "alpha", "--json", "manual"]);
+    assert_eq!(c, 1);
+    assert!(j["issues"].as_array().expect("issues").iter().any(|iss| {
+        iss["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("mogit exec")
+    }));
 
     // 10. `rename` success + error (protected branch blocked -> exit 3)
     ws.repo("alpha")
         .expect("alpha")
         .create_branch("tmp/a")
         .expect("tmp/a");
-    let (c, j) = run_mgit_json(
+    let (c, j) = run_mogit_json(
         ws.root(),
         &[
+            "--json",
             "rename",
             "--branches",
             "tmp/a",
@@ -1365,14 +1541,14 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
             "tmp/",
             "--to-prefix",
             "done/",
-            "--json",
         ],
     );
     assert_eq!(c, 0);
     assert_eq!(j["command"], "rename");
-    let (c, j) = run_mgit_json(
+    let (c, j) = run_mogit_json(
         ws.root(),
         &[
+            "--json",
             "rename",
             "--branches",
             "master",
@@ -1380,39 +1556,51 @@ fn scenario_15_non_interactive_stdout_purity_across_all_subcommands() {
             "m",
             "--to-prefix",
             "x",
-            "--json",
         ],
     );
     assert_eq!(c, 3);
     assert_eq!(j["status"], "blocked");
 
     // 11. `exec` success + error (empty cmd -> exit 4; failing cmd -> exit 1)
-    let (c, j) = run_mgit_json(ws.root(), &["exec", "--json", "--", "echo", "hello"]);
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "exec", "--", "echo", "hello"]);
     assert_eq!(c, 0);
     assert_eq!(j["command"], "exec");
-    let (c, j) = run_mgit_json(ws.root(), &["exec", "--json"]);
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "exec"]);
     assert_eq!(c, 4);
     assert_eq!(j["issues"][0]["code"], "invalid_arguments");
-    let (c, j) = run_mgit_json(ws.root(), &["exec", "--shell", "--json", "--", "exit 7"]);
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "exec", "--shell", "--", "exit 7"]);
     assert_eq!(c, 1);
     assert_eq!(j["status"], "failed");
 
-    // 12. `config migrate` success + error (no config in empty dir)
-    let (c, j) = run_mgit_json(ws.root(), &["config", "migrate", "--json"]);
-    assert_eq!(c, 0);
-    assert_eq!(j["command"], "config migrate");
-    let (c, j) = run_mgit_json(empty_dir.path(), &["config", "migrate", "--json"]);
-    assert_eq!(c, 1);
-    assert_eq!(j["status"], "failed");
+    // 12. Retired `migrate` & `config migrate` fail via Git passthrough (exit 1) with automatic-migration hint
+    for retired in [
+        &["--repos", "alpha", "--json", "migrate"][..],
+        &["--repos", "alpha", "--json", "config", "migrate"][..],
+    ] {
+        let (c, j) = run_mogit_json(ws.root(), retired);
+        assert_eq!(c, 1);
+        assert_eq!(j["status"], "failed");
+        assert!(
+            j["issues"]
+                .as_array()
+                .expect("issues")
+                .iter()
+                .any(|iss| iss["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("migrated automatically")),
+            "expected automatic-migration hint for {retired:?}: {j}"
+        );
+    }
 
-    // 13. Bonus: clap CLI parse error with `--json` MUST still emit valid JSON v1 with exit 4 & zero ANSI!
-    let (c, j) = run_mgit_json(ws.root(), &["deploy", "--prod", "--json"]);
+    // 13. Bonus: own-command parse error with prefix `--json` MUST emit valid JSON v1 with exit 4 & zero ANSI!
+    let (c, j) = run_mogit_json(ws.root(), &["--json", "deploy", "--prod"]);
     assert_eq!(c, 4);
     assert_eq!(j["status"], "failed");
     assert_eq!(j["issues"][0]["code"], "invalid_arguments");
 
     // 14. Bonus: `--jsonl` streaming emits 1 valid JSON object per line with zero ANSI!
-    let jsonl_res = run_mgit(ws.root(), &["status", "--jsonl"]);
+    let jsonl_res = run_mogit(ws.root(), &["--jsonl", "status"]);
     assert_eq!(jsonl_res.exit_code, 0);
     assert!(!jsonl_res.stdout.contains('\x1b'));
     let lines: Vec<&str> = jsonl_res.stdout.lines().collect();
@@ -1458,16 +1646,16 @@ fn resume_and_abort_cli_dry_run_e2e() {
     r2.push("origin", "master").expect("push r2 master");
     r2.checkout_new_branch("feature").expect("r2 feature");
 
-    let (m_code, _m_json) = run_mgit_json(
+    let (m_code, _m_json) = run_mogit_json(
         ws.root(),
         &[
+            "--json",
             "deploy",
             "--from",
             "master",
             "--to",
             "prod",
             "--materialize-conflicts",
-            "--json",
         ],
     );
     assert_eq!(m_code, 2);
@@ -1478,8 +1666,8 @@ fn resume_and_abort_cli_dry_run_e2e() {
     let r2_remote_before = bare_rev_parse(r2_bare, "refs/heads/prod");
     let r2_prod_before = r2.rev_parse("HEAD").expect("r2 head before");
 
-    // 1. `abort --dry-run --json` must be read-only and keep MERGE_HEAD + resumable checkpoint.
-    let (a_code, a_json) = run_mgit_json(ws.root(), &["abort", "--dry-run", "--json"]);
+    // 1. `--dry-run --json deploy --abort` must be read-only and keep MERGE_HEAD + resumable checkpoint.
+    let (a_code, a_json) = run_mogit_json(ws.root(), &["--dry-run", "--json", "deploy", "--abort"]);
     assert_eq!(a_code, 0);
     assert_eq!(a_json["status"], "planned");
     assert_eq!(
@@ -1492,16 +1680,17 @@ fn resume_and_abort_cli_dry_run_e2e() {
         Some(InProgressOp::Merging)
     );
     let latest_after_abort: Value = serde_json::from_str(
-        &fs::read_to_string(ws.root().join(".mgit/runs/latest.json")).expect("read latest.json"),
+        &fs::read_to_string(ws.root().join(".mogit/runs/latest.json")).expect("read latest.json"),
     )
     .expect("parse latest.json");
     assert_eq!(latest_after_abort["resumable"], true);
 
-    // 2. Resolve shared.txt in r2, then `resume --dry-run --json` must not commit or push.
+    // 2. Resolve shared.txt in r2, then `--dry-run --json deploy --resume` must not commit or push.
     r2.write_file("shared.txt", "resolved\n").expect("write");
     r2.stage(&["shared.txt"]).expect("stage");
 
-    let (r_code, r_json) = run_mgit_json(ws.root(), &["resume", "--dry-run", "--json"]);
+    let (r_code, r_json) =
+        run_mogit_json(ws.root(), &["--dry-run", "--json", "deploy", "--resume"]);
     assert_eq!(r_code, 0);
     assert_eq!(r_json["status"], "planned");
     assert_eq!(bare_rev_parse(r1_bare, "refs/heads/prod"), r1_remote_before);
@@ -1512,7 +1701,7 @@ fn resume_and_abort_cli_dry_run_e2e() {
         Some(InProgressOp::Merging)
     );
     let latest_after_resume: Value = serde_json::from_str(
-        &fs::read_to_string(ws.root().join(".mgit/runs/latest.json")).expect("read latest.json"),
+        &fs::read_to_string(ws.root().join(".mogit/runs/latest.json")).expect("read latest.json"),
     )
     .expect("parse latest.json");
     assert_eq!(latest_after_resume["resumable"], true);
@@ -1598,22 +1787,22 @@ used_branches = []
     perms.set_mode(0o755);
     fs::set_permissions(&hook, perms).expect("chmod");
 
-    let child = Command::new(MGIT_BIN)
+    let child = Command::new(MOGIT_BIN)
         .arg("-C")
         .arg(ws.root())
         .args([
+            "-y",
+            "--non-interactive",
             "deploy",
             "--from",
             "master",
             "--to",
             "prod",
-            "-y",
-            "--non-interactive",
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .expect("spawn mgit deploy");
+        .expect("spawn mogit deploy");
 
     // Wait until tier0's pre-receive hook is actively running.
     let wait_start = Instant::now();
@@ -1625,14 +1814,14 @@ used_branches = []
         std::thread::sleep(Duration::from_millis(25));
     }
 
-    // Send SIGINT directly to `mgit`.
+    // Send SIGINT directly to `mogit`.
     let kill_status = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()
         .expect("send SIGINT");
     assert!(kill_status.success());
 
-    let output = child.wait_with_output().expect("wait mgit");
+    let output = child.wait_with_output().expect("wait mogit");
     #[cfg(unix)]
     let terminated_by_sigint = {
         use std::os::unix::process::ExitStatusExt;
@@ -1667,12 +1856,12 @@ fn finding_15_exec_preserves_duplicate_and_blank_lines_e2e() {
     ws.write_default_config_v5("master", &["master"])
         .expect("v5");
 
-    let res = run_mgit(
+    let res = run_mogit(
         ws.root(),
         &[
+            "--non-interactive",
             "exec",
             "--shell",
-            "--non-interactive",
             "--",
             "printf 'hi\\nhi\\n\\ndone\\n'",
         ],
@@ -1686,43 +1875,51 @@ fn finding_15_exec_preserves_duplicate_and_blank_lines_e2e() {
 }
 
 #[test]
-fn cli_bare_mgit_and_help_pages_are_clean_and_documented() {
-    let bare = Command::new(MGIT_BIN).output().expect("run bare mgit");
+fn cli_bare_mogit_and_help_pages_are_clean_and_documented() {
+    let bare = Command::new(MOGIT_BIN).output().expect("run bare mogit");
     let bare_stdout = String::from_utf8(bare.stdout).expect("utf8");
     let bare_stderr = String::from_utf8(bare.stderr).expect("utf8");
     assert_eq!(bare.status.code(), Some(0), "stderr: {bare_stderr}");
     assert!(
-        bare_stdout.contains("Usage: mgit"),
+        bare_stdout.contains("Usage: mogit"),
         "bare stdout:\n{bare_stdout}"
     );
     assert!(
         !bare_stdout.contains("✗ error:") && !bare_stderr.contains("✗ error:"),
-        "bare mgit must not print error prefix; stdout:\n{bare_stdout}\nstderr:\n{bare_stderr}"
+        "bare mogit must not print error prefix; stdout:\n{bare_stdout}\nstderr:\n{bare_stderr}"
     );
 
-    let merge_help = Command::new(MGIT_BIN)
-        .args(["merge", "--help"])
+    let top_help = Command::new(MOGIT_BIN)
+        .arg("--help")
         .output()
-        .expect("merge --help");
-    let merge_out = String::from_utf8(merge_help.stdout).expect("utf8");
-    assert_eq!(merge_help.status.code(), Some(0));
+        .expect("--help");
+    let top_out = String::from_utf8(top_help.stdout).expect("utf8");
+    assert_eq!(top_help.status.code(), Some(0));
     assert!(
-        merge_out.contains("never pushes"),
-        "merge help:\n{merge_out}"
-    );
-    assert!(
-        !merge_out.contains("--push") && !merge_out.contains("--no-push"),
-        "merge --help must not advertise --push/--no-push:\n{merge_out}"
+        top_out.contains("Built-in Commands:")
+            && !top_out.contains("Own Commands:")
+            && top_out.contains("deploy")
+            && top_out.contains("setup")
+            && top_out.contains("rename")
+            && top_out.contains("exec")
+            && !top_out.contains("  migrate ")
+            && top_out.contains("Git Passthrough"),
+        "top help:\n{top_out}"
     );
 
-    let deploy_help = Command::new(MGIT_BIN)
+    let deploy_help = Command::new(MOGIT_BIN)
         .args(["deploy", "--help"])
         .output()
         .expect("deploy --help");
     let deploy_out = String::from_utf8(deploy_help.stdout).expect("utf8");
     assert_eq!(deploy_help.status.code(), Some(0));
     assert!(
-        deploy_out.contains("push_tier") && deploy_out.contains("--from"),
+        deploy_out.contains("push_tier")
+            && deploy_out.contains("--from")
+            && deploy_out.contains("--local-only")
+            && deploy_out.contains("--prepare")
+            && deploy_out.contains("--resume")
+            && deploy_out.contains("--abort"),
         "deploy help:\n{deploy_out}"
     );
 }
@@ -1768,9 +1965,9 @@ fn round2_finding_2_sigint_aborts_parent_shell_loop_before_next_deploy_step() {
     sh_cmd
         .args([
             "-c",
-            "for t in test prod; do \"$1\" -C \"$2\" deploy --from master --to \"$t\" -y --non-interactive; done",
+            "for t in test prod; do \"$1\" -C \"$2\" -y --non-interactive deploy --from master --to \"$t\"; done",
             "bash",
-            MGIT_BIN,
+            MOGIT_BIN,
             ws.root().to_str().expect("ws utf8"),
         ])
         .stdout(std::process::Stdio::piped())
@@ -1792,7 +1989,7 @@ fn round2_finding_2_sigint_aborts_parent_shell_loop_before_next_deploy_step() {
         std::thread::sleep(Duration::from_millis(25));
     }
 
-    // Send SIGINT to bash + mgit process group (simulating terminal Ctrl-C).
+    // Send SIGINT to bash + mogit process group (simulating terminal Ctrl-C).
     let kill_status = Command::new("kill")
         .args(["-INT", &format!("-{pgid}")])
         .status()
@@ -1800,7 +1997,7 @@ fn round2_finding_2_sigint_aborts_parent_shell_loop_before_next_deploy_step() {
     assert!(kill_status.success());
 
     let _output = sh_child.wait_with_output().expect("wait bash");
-    // Because mgit re-raises SIGINT via WCE, bash MUST abort the `for` loop and NEVER push `prod`!
+    // Because mogit re-raises SIGINT via WCE, bash MUST abort the `for` loop and NEVER push `prod`!
     assert_eq!(
         bare_rev_parse(ws.bare_remote_path("api").expect("bare"), "refs/heads/prod"),
         prod_remote_before,
@@ -1818,10 +2015,10 @@ fn round2_findings_4_and_11_empty_repos_cli_fails_and_docs_match_v5_cli() {
         .expect("v5");
     setup_branch_pair(&ws, "api", "prod");
 
-    let (code, json) = run_mgit_json(
+    let (code, json) = run_mogit_json(
         ws.root(),
         &[
-            "deploy", "--from", "master", "--to", "prod", "-y", "--repos", "", "--json",
+            "-y", "--repos", "", "--json", "deploy", "--from", "master", "--to", "prod",
         ],
     );
     assert_eq!(code, 4, "empty --repos must exit 4: {json}");
@@ -1829,9 +2026,15 @@ fn round2_findings_4_and_11_empty_repos_cli_fails_and_docs_match_v5_cli() {
 
     // Verify docs contain zero outdated `merge ... --no-push` commands.
     for rel in [
-        "docs/spec/dev-journal.md",
-        "docs/guide.md",
-        "docs/spec/milestones.md",
+        "README.md",
+        "docs/spec/architecture.md",
+        "skills/mogit/SKILL.md",
+        "skills/mogit/references/cli-reference.md",
+        "skills/mogit/references/json-protocol.md",
+        "skills/mogit/references/config-and-topology.md",
+        "docs/archive/dev-journal.md",
+        "docs/archive/guide.md",
+        "docs/archive/milestones.md",
     ] {
         let content =
             fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).expect("read doc");
@@ -1933,18 +2136,18 @@ fn double_sigint_waits_on_first_and_force_kills_process_group_on_second() {
     new_path.push(":");
     new_path.push(orig_path);
 
-    let mut deploy_child = Command::new(MGIT_BIN)
+    let mut deploy_child = Command::new(MOGIT_BIN)
         .env("PATH", &new_path)
         .arg("-C")
         .arg(ws.root())
         .args([
+            "-y",
+            "--non-interactive",
             "deploy",
             "--from",
             "master",
             "--to",
             "prod",
-            "-y",
-            "--non-interactive",
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1953,7 +2156,7 @@ fn double_sigint_waits_on_first_and_force_kills_process_group_on_second() {
 
     let git_sleep_pid = wait_for_pid_file(&git_sleep_pid_file);
 
-    // 1st SIGINT: mgit forwards SIGINT once and cooperatively blocks waiting for git.
+    // 1st SIGINT: mogit forwards SIGINT once and cooperatively blocks waiting for git.
     assert!(
         Command::new("kill")
             .args(["-INT", &deploy_child.id().to_string()])
@@ -1964,10 +2167,10 @@ fn double_sigint_waits_on_first_and_force_kills_process_group_on_second() {
     std::thread::sleep(Duration::from_millis(250));
     assert!(
         deploy_child.try_wait().expect("try_wait").is_none(),
-        "1st SIGINT must not force-kill git; mgit should wait cooperatively"
+        "1st SIGINT must not force-kill git; mogit should wait cooperatively"
     );
 
-    // 2nd SIGINT: mgit immediately SIGKILLs git's process group and exits via SIGINT.
+    // 2nd SIGINT: mogit immediately SIGKILLs git's process group and exits via SIGINT.
     let force_start = Instant::now();
     assert!(
         Command::new("kill")
@@ -1989,16 +2192,16 @@ fn double_sigint_waits_on_first_and_force_kills_process_group_on_second() {
     );
     assert_pid_dead(&git_sleep_pid);
 
-    // Case B: `mgit exec` shell command ignores SIGINT.
+    // Case B: `mogit exec` shell command ignores SIGINT.
     let exec_sleep_pid_file = ws.root().join("exec_sleep.pid");
     let exec_script = format!(
         "trap '' INT; sleep 30 & spid=$!; echo \"$spid\" > '{}'; wait \"$spid\"",
         exec_sleep_pid_file.display()
     );
-    let mut exec_child = Command::new(MGIT_BIN)
+    let mut exec_child = Command::new(MOGIT_BIN)
         .arg("-C")
         .arg(ws.root())
-        .args(["exec", "--shell", "--non-interactive", "--", &exec_script])
+        .args(["--non-interactive", "exec", "--shell", "--", &exec_script])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -2098,16 +2301,16 @@ fn round3_p1_4_second_sigint_kills_surviving_grandchild_after_leader_exits_and_p
     api.commit_file("a.txt", "feat\n", "feat").expect("commit");
     api.push("origin", "master").expect("push master");
 
-    // Case A: `mgit exec` direct shell leader exits on 1st SIGINT while grandchild ignores SIGINT.
+    // Case A: `mogit exec` direct shell leader exits on 1st SIGINT while grandchild ignores SIGINT.
     let exec_pid_file = ws.root().join("leader_exit_exec.pid");
     let script = format!(
         "trap 'exit 130' INT; (trap '' INT; sleep 30 & echo $! > '{}'; wait) & wait",
         exec_pid_file.display()
     );
-    let exec_child = Command::new(MGIT_BIN)
+    let exec_child = Command::new(MOGIT_BIN)
         .arg("-C")
         .arg(ws.root())
-        .args(["exec", "--shell", "--non-interactive", "--", &script])
+        .args(["--non-interactive", "exec", "--shell", "--", &script])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -2153,17 +2356,17 @@ fn round3_p1_4_second_sigint_kills_surviving_grandchild_after_leader_exits_and_p
     perms.set_mode(0o755);
     fs::set_permissions(&pre_push, perms).expect("chmod");
 
-    let deploy_child = Command::new(MGIT_BIN)
+    let deploy_child = Command::new(MOGIT_BIN)
         .arg("-C")
         .arg(ws.root())
         .args([
+            "-y",
+            "--non-interactive",
             "deploy",
             "--from",
             "master",
             "--to",
             "prod",
-            "-y",
-            "--non-interactive",
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -2220,13 +2423,13 @@ fn round3_p1_3_raw_mode_sigint_aborts_parent_bash_loop_and_pipeline() {
         let bash_cmd = if with_pipe {
             format!(
                 "for t in test prod; do '{}' -C '{}' deploy --from master --to \"$t\" | cat; done",
-                MGIT_BIN,
+                MOGIT_BIN,
                 ws.root().display()
             )
         } else {
             format!(
                 "for t in test prod; do '{}' -C '{}' deploy --from master --to \"$t\"; done",
-                MGIT_BIN,
+                MOGIT_BIN,
                 ws.root().display()
             )
         };
@@ -2302,7 +2505,7 @@ fn round3_p1_5_ctrl_c_at_confirm_restores_switched_worktree_to_original_branch_e
         .expect("build ws");
     ws.write_default_config_v5("master", &["master", "prod"])
         .expect("v5");
-    let cfg_path = ws.root().join(".mgit/config.toml");
+    let cfg_path = ws.root().join(".mogit/config.toml");
     let cfg = fs::read_to_string(&cfg_path)
         .expect("read cfg")
         .replace("no_worktree_merge = true", "no_worktree_merge = false");
@@ -2317,10 +2520,10 @@ fn round3_p1_5_ctrl_c_at_confirm_restores_switched_worktree_to_original_branch_e
     let py_driver = r#"
 import os, pty, select, subprocess, sys, time
 
-mgit_bin, ws_root = sys.argv[1], sys.argv[2]
+mogit_bin, ws_root = sys.argv[1], sys.argv[2]
 master, slave = pty.openpty()
 proc = subprocess.Popen(
-    [mgit_bin, "-C", ws_root, "deploy", "--from", "feature", "--to", "prod"],
+    [mogit_bin, "-C", ws_root, "deploy", "--from", "feature", "--to", "prod"],
     stdin=slave,
     stdout=slave,
     stderr=slave,
@@ -2358,7 +2561,7 @@ sys.exit(0 if sent else 2)
         .args([
             "-c",
             py_driver,
-            MGIT_BIN,
+            MOGIT_BIN,
             ws.root().to_str().expect("ws utf8"),
         ])
         .output()
@@ -2379,6 +2582,7 @@ sys.exit(0 if sent else 2)
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn case_12_merge_push_hint_preserves_repos_and_exclude_scope_e2e() {
     let make_ws = || {
@@ -2407,44 +2611,93 @@ fn case_12_merge_push_hint_preserves_repos_and_exclude_scope_e2e() {
         ws
     };
 
-    // Subcase A: `--repos a` must be preserved in the push hint alongside `--branch main`.
+    let run_decline_push_pty = |ws_root: &Path, scope_flag: &str, scope_val: &str| -> String {
+        let py_driver = r#"
+import os, pty, select, subprocess, sys, time
+
+mogit_bin, ws_root, scope_flag, scope_val = sys.argv[1:5]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    [mogit_bin, "-C", ws_root, scope_flag, scope_val, "deploy", "--from", "feature", "--to", "main"],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+    start_new_session=True,
+)
+os.close(slave)
+
+buf = b""
+sent = False
+deadline = time.time() + 15.0
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not sent and b"Push `main`" in buf:
+            time.sleep(0.05)
+            os.write(master, b"n\r")
+            sent = True
+    if proc.poll() is not None:
+        while True:
+            r2, _, _ = select.select([master], [], [], 0.05)
+            if not r2:
+                break
+            try:
+                c2 = os.read(master, 4096)
+                if not c2:
+                    break
+                buf += c2
+            except OSError:
+                break
+        break
+
+os.close(master)
+rc = proc.wait(timeout=5)
+sys.stdout.buffer.write(buf)
+sys.exit(0 if (sent and rc == 0) else 2)
+"#;
+        let out = Command::new("python3")
+            .args([
+                "-c",
+                py_driver,
+                MOGIT_BIN,
+                ws_root.to_str().expect("ws utf8"),
+                scope_flag,
+                scope_val,
+            ])
+            .output()
+            .expect("run decline-push pty");
+        let transcript = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "decline-push PTY failed: status={:?}\nstdout:\n{transcript}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        mogit_cli::envelope::strip_ansi(&transcript)
+    };
+
+    // Subcase A: `--repos a` must be preserved in prefix position before `push origin main`.
     let ws_repos = make_ws();
     let b_remote_before = bare_rev_parse(
         ws_repos.bare_remote_path("b").expect("b bare"),
         "refs/heads/main",
     );
-    let res_repos = run_mgit(
-        ws_repos.root(),
-        &[
-            "--non-interactive",
-            "--repos",
-            "a",
-            "merge",
-            "--from",
-            "feature",
-            "--to",
-            "main",
-        ],
-    );
-    assert_eq!(res_repos.exit_code, 0, "stderr: {}", res_repos.stderr);
-    assert!(
-        !res_repos.stdout.contains('\x1b'),
-        "non-interactive stdout must not contain ANSI:\n{}",
-        res_repos.stdout
-    );
-    let hint_repos = res_repos
-        .stdout
+    let plain_repos = run_decline_push_pty(ws_repos.root(), "--repos", "a");
+    let hint_repos = plain_repos
         .lines()
-        .find(|line| line.contains("Not pushed. Run: mgit push"))
-        .unwrap_or_else(|| {
-            panic!(
-                "expected push hint in stdout:\n{}\nstderr:\n{}",
-                res_repos.stdout, res_repos.stderr
-            )
-        });
+        .find(|line| line.contains("Not pushed. Run: mogit"))
+        .unwrap_or_else(|| panic!("expected push hint in PTY transcript:\n{plain_repos}"));
     assert!(
-        hint_repos.contains("--branch main") && hint_repos.contains("--repos a"),
-        "push hint lost `--repos a` or `--branch main`: {hint_repos}"
+        hint_repos.contains("Not pushed. Run: mogit --repos a push origin main"),
+        "push hint lost prefix `--repos a` or `push origin main`: {hint_repos}"
     );
     assert!(
         !hint_repos.contains("--exclude"),
@@ -2467,41 +2720,21 @@ fn case_12_merge_push_hint_preserves_repos_and_exclude_scope_e2e() {
         b_remote_before.as_str()
     );
 
-    // Subcase B: `--exclude b` must also be preserved in the push hint alongside `--branch main`.
+    // Subcase B: `--exclude b` must also be preserved in prefix position before `push origin main`.
     let ws_excl = make_ws();
     let b_local_before = ws_excl
         .repo("b")
         .expect("b")
         .rev_parse("main")
         .expect("b main tip");
-    let res_excl = run_mgit(
-        ws_excl.root(),
-        &[
-            "--non-interactive",
-            "--exclude",
-            "b",
-            "merge",
-            "--from",
-            "feature",
-            "--to",
-            "main",
-        ],
-    );
-    assert_eq!(res_excl.exit_code, 0, "stderr: {}", res_excl.stderr);
-    assert!(!res_excl.stdout.contains('\x1b'));
-    let hint_excl = res_excl
-        .stdout
+    let plain_excl = run_decline_push_pty(ws_excl.root(), "--exclude", "b");
+    let hint_excl = plain_excl
         .lines()
-        .find(|line| line.contains("Not pushed. Run: mgit push"))
-        .unwrap_or_else(|| {
-            panic!(
-                "expected push hint in stdout:\n{}\nstderr:\n{}",
-                res_excl.stdout, res_excl.stderr
-            )
-        });
+        .find(|line| line.contains("Not pushed. Run: mogit"))
+        .unwrap_or_else(|| panic!("expected push hint in PTY transcript:\n{plain_excl}"));
     assert!(
-        hint_excl.contains("--branch main") && hint_excl.contains("--exclude b"),
-        "push hint lost `--exclude b` or `--branch main`: {hint_excl}"
+        hint_excl.contains("Not pushed. Run: mogit --exclude b push origin main"),
+        "push hint lost prefix `--exclude b` or `push origin main`: {hint_excl}"
     );
     assert!(
         !hint_excl.contains("--repos"),
@@ -2514,7 +2747,7 @@ fn case_12_merge_push_hint_preserves_repos_and_exclude_scope_e2e() {
             .rev_parse("main")
             .expect("b tip after"),
         b_local_before,
-        "excluded repo `b` must not be modified by merge"
+        "excluded repo `b` must not be modified by deploy"
     );
 }
 
@@ -2529,7 +2762,7 @@ fn case_31_second_ctrl_c_stops_worktree_restoration_without_starting_next_repo_e
         .expect("build ws");
     ws.write_default_config_v5("master", &["master", "main"])
         .expect("v5");
-    let cfg_path = ws.root().join(".mgit/config.toml");
+    let cfg_path = ws.root().join(".mogit/config.toml");
     let cfg = fs::read_to_string(&cfg_path)
         .expect("read cfg")
         .replace("no_worktree_merge = true", "no_worktree_merge = false");
@@ -2567,14 +2800,14 @@ fn case_31_second_ctrl_c_stops_worktree_restoration_without_starting_next_repo_e
 import fcntl, os, pty, select, signal, struct, sys, termios, time
 from pathlib import Path
 
-mgit_bin, ws_root, start_file, done_file = sys.argv[1:5]
+mogit_bin, ws_root, start_file, done_file = sys.argv[1:5]
 pid, master = pty.fork()
 if pid == 0:
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 95, 0, 0))
     os.environ.pop("CI", None)
     os.environ["TERM"] = "xterm-256color"
     os.chdir(ws_root)
-    os.execv(mgit_bin, [mgit_bin, "deploy", "--from", "feature", "--to", "main"])
+    os.execv(mogit_bin, [mogit_bin, "deploy", "--from", "feature", "--to", "main"])
 
 buf = b""
 def pump(timeout):
@@ -2604,7 +2837,7 @@ while time.monotonic() < deadline:
         break
     done_pid, status = os.waitpid(pid, os.WNOHANG)
     if done_pid:
-        sys.stderr.write(f"mgit exited before prompt: status={status}\n")
+        sys.stderr.write(f"mogit exited before prompt: status={status}\n")
         sys.exit(2)
 
 if not saw_prompt:
@@ -2648,7 +2881,7 @@ while time.monotonic() < wait_end:
 if status is None:
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
-    sys.stderr.write("timed out waiting for mgit to exit after 2nd Ctrl-C\n")
+    sys.stderr.write("timed out waiting for mogit to exit after 2nd Ctrl-C\n")
     sys.exit(4)
 
 elapsed = time.monotonic() - tick
@@ -2674,7 +2907,7 @@ sys.exit(0)
         .args([
             "-c",
             py_driver,
-            MGIT_BIN,
+            MOGIT_BIN,
             ws.root().to_str().expect("ws utf8"),
             start_log.to_str().expect("start utf8"),
             done_log.to_str().expect("done utf8"),
@@ -2697,7 +2930,7 @@ fn case_20_playground_example_refuses_non_empty_unrelated_dir_e2e() {
     let original_contents = "important user notes\n";
     fs::write(&notes_path, original_contents).expect("write notes");
 
-    let profile_dir = Path::new(MGIT_BIN).parent().expect("mgit bin parent dir");
+    let profile_dir = Path::new(MOGIT_BIN).parent().expect("mogit bin parent dir");
     let playground_bin = profile_dir.join("examples").join(if cfg!(windows) {
         "playground.exe"
     } else {
@@ -2749,7 +2982,7 @@ fn case_20_playground_example_refuses_non_empty_unrelated_dir_e2e() {
         original_contents
     );
     assert!(
-        !dir.path().join("workspace").exists() && !dir.path().join(".mgit-playground").exists(),
+        !dir.path().join("workspace").exists() && !dir.path().join(".mogit-playground").exists(),
         "refused directory must not be partially initialized"
     );
 }
@@ -2762,13 +2995,13 @@ fn case_53_and_54_pty_commit_ctrl_c_post_commit_preserves_index_while_pre_commit
 import fcntl, os, pty, select, signal, struct, sys, termios, time
 from pathlib import Path
 
-mgit_bin, cwd, flag_file, msg, files_json = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+mogit_bin, cwd, flag_file, msg = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 pid, master = pty.fork()
 if pid == 0:
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 0, 0))
     os.chdir(cwd)
     try:
-        os.execv(mgit_bin, [mgit_bin, "commit", "-m", msg, "--files-file", files_json])
+        os.execv(mogit_bin, [mogit_bin, "commit", "-m", msg])
     finally:
         os._exit(127)
 
@@ -2790,7 +3023,7 @@ while time.monotonic() < deadline and not flag.exists():
     pump(0.02)
     done_pid, st = os.waitpid(pid, os.WNOHANG)
     if done_pid:
-        sys.stderr.write(f"mgit exited before hook flag: st={st} out={buf.decode(errors='replace')}\n")
+        sys.stderr.write(f"mogit exited before hook flag: st={st} out={buf.decode(errors='replace')}\n")
         sys.exit(2)
 
 if not flag.exists():
@@ -2813,7 +3046,7 @@ while time.monotonic() < wait_end:
 if status is None:
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
-    sys.stderr.write("timed out waiting for mgit to exit after Ctrl-C\n")
+    sys.stderr.write("timed out waiting for mogit to exit after Ctrl-C\n")
     sys.exit(4)
 
 os.close(master)
@@ -2852,18 +3085,16 @@ sys.exit(0)
     fs::set_permissions(&post_hook, perms).expect("chmod");
 
     a_post.write_file("a.txt", "v2 landed\n").expect("write v2");
-    let files_post = ws_post.root().join("files.json");
-    fs::write(&files_post, r#"{"a": ["a.txt"]}"#).expect("write files.json");
+    a_post.run_git(&["add", "a.txt"]).expect("stage v2");
 
     let out_post = Command::new("python3")
         .args([
             "-c",
             py_driver,
-            MGIT_BIN,
+            MOGIT_BIN,
             ws_post.root().to_str().expect("ws utf8"),
             flag_post.to_str().expect("flag utf8"),
             "landed post-commit",
-            files_post.to_str().expect("files utf8"),
         ])
         .output()
         .expect("run pty post-commit");
@@ -2913,7 +3144,7 @@ sys.exit(0)
         .expect("init other");
     let before_head_pre = a_pre.rev_parse("HEAD").expect("head before");
 
-    // Pre-stage partial content in `other.txt` and `a.txt` before `mgit commit`.
+    // Pre-stage partial content in `other.txt` and `a.txt` before `mogit commit`.
     a_pre.write_file("other.txt", "o2 staged\n").expect("o2");
     a_pre.run_git(&["add", "other.txt"]).expect("stage other");
     a_pre
@@ -2935,18 +3166,14 @@ sys.exit(0)
     perms_pre.set_mode(0o755);
     fs::set_permissions(&pre_hook, perms_pre).expect("chmod");
 
-    let files_pre = ws_pre.root().join("files.json");
-    fs::write(&files_pre, r#"{"a": ["a.txt"]}"#).expect("write files.json");
-
     let out_pre = Command::new("python3")
         .args([
             "-c",
             py_driver,
-            MGIT_BIN,
+            MOGIT_BIN,
             ws_pre.root().to_str().expect("ws utf8"),
             flag_pre.to_str().expect("flag utf8"),
             "aborted pre-commit",
-            files_pre.to_str().expect("files utf8"),
         ])
         .output()
         .expect("run pty pre-commit");
@@ -3010,14 +3237,15 @@ fn case_55_resume_push_hint_preserves_original_scope_and_excludes_aborted_or_ski
     b.commit_file("unpushed.txt", "do not push\n", "b local only")
         .expect("b local only");
 
-    // 1. `merge --repos a` pauses on conflict in `a`.
-    let paused = run_mgit(
+    // 1. `deploy --local-only` with `--repos a` pauses on conflict in `a`.
+    let paused = run_mogit(
         ws.root(),
         &[
             "--non-interactive",
             "--repos",
             "a",
-            "merge",
+            "deploy",
+            "--local-only",
             "--from",
             "feature",
             "--to",
@@ -3027,16 +3255,23 @@ fn case_55_resume_push_hint_preserves_original_scope_and_excludes_aborted_or_ski
     );
     assert_eq!(paused.exit_code, 2, "stderr: {}", paused.stderr);
 
-    // 2. Resolve `a` and run FLAGLESS `mgit resume`!
+    // Simulate a legacy pre-upgrade `mogit merge` checkpoint (`command = "merge"`, `local_only = false`, `push_intent = false`)
+    let mut cp = mogit_core::load_checkpoint(ws.root(), None).expect("load paused cp");
+    cp.command = "merge".to_string();
+    cp.local_only = false;
+    cp.push_intent = false;
+    mogit_core::save_checkpoint(ws.root(), &cp).expect("save legacy merge cp");
+
+    // 2. Resolve `a` and run FLAGLESS `mogit --non-interactive deploy --resume`!
     a.write_file("f", "resolved\n").expect("resolve a");
     a.run_git(&["add", "f"]).expect("add a");
-    let resumed = run_mgit(ws.root(), &["--non-interactive", "resume"]);
+    let resumed = run_mogit(ws.root(), &["--non-interactive", "deploy", "--resume"]);
     assert_eq!(resumed.exit_code, 0, "stderr: {}", resumed.stderr);
 
     let hint_line = resumed
         .stdout
         .lines()
-        .find(|line| line.contains("Not pushed. Run: mgit push"))
+        .find(|line| line.contains("Not pushed. Run: mogit"))
         .unwrap_or_else(|| {
             panic!(
                 "expected push hint in resume stdout:\n{}\nstderr:\n{}",
@@ -3044,19 +3279,19 @@ fn case_55_resume_push_hint_preserves_original_scope_and_excludes_aborted_or_ski
             )
         });
     assert!(
-        hint_line.contains("--branch main") && hint_line.contains("--repos a"),
+        hint_line.contains("Not pushed. Run: mogit --repos a push origin main"),
         "flagless resume push hint lost original `--repos a` scope: {hint_line}"
     );
 
     // 3. Execute the exact suggested command and verify `b` is NEVER pushed!
     let cmd_str = hint_line
-        .split("Not pushed. Run: mgit ")
+        .split("Not pushed. Run: mogit ")
         .nth(1)
-        .expect("extract suggested mgit args");
+        .expect("extract suggested mogit args");
     let suggested_args: Vec<&str> = cmd_str.split_whitespace().collect();
     let mut full_args = vec!["--non-interactive"];
     full_args.extend(suggested_args);
-    let pushed = run_mgit(ws.root(), &full_args);
+    let pushed = run_mogit(ws.root(), &full_args);
     assert_eq!(
         pushed.exit_code, 0,
         "suggested push failed: {}",
@@ -3071,7 +3306,7 @@ fn case_55_resume_push_hint_preserves_original_scope_and_excludes_aborted_or_ski
 
 #[test]
 fn case_57_playground_refuses_unmarked_workspace_and_symlink_but_resets_owned_dir_e2e() {
-    let profile_dir = Path::new(MGIT_BIN).parent().expect("mgit bin parent dir");
+    let profile_dir = Path::new(MOGIT_BIN).parent().expect("mogit bin parent dir");
     let playground_bin = profile_dir.join("examples").join(if cfg!(windows) {
         "playground.exe"
     } else {
@@ -3111,9 +3346,9 @@ fn case_57_playground_refuses_unmarked_workspace_and_symlink_but_resets_owned_di
         fs::read_to_string(&notes).expect("notes intact"),
         "precious user notes\n"
     );
-    assert!(!unowned.path().join(".mgit-playground").exists());
+    assert!(!unowned.path().join(".mogit-playground").exists());
 
-    // 2. Empty directory initializes cleanly with `.mgit-playground`, and subsequent reset succeeds.
+    // 2. Empty directory initializes cleanly with `.mogit-playground`, and subsequent reset succeeds.
     let owned = TempDir::new().expect("owned dir");
     let init_out = Command::new(&playground_bin)
         .arg(owned.path())
@@ -3125,8 +3360,8 @@ fn case_57_playground_refuses_unmarked_workspace_and_symlink_but_resets_owned_di
         String::from_utf8_lossy(&init_out.stdout),
         String::from_utf8_lossy(&init_out.stderr)
     );
-    assert!(owned.path().join(".mgit-playground").is_file());
-    assert!(owned.path().join("workspace/.mgit/config.toml").is_file());
+    assert!(owned.path().join(".mogit-playground").is_file());
+    assert!(owned.path().join("workspace/.mogit/config.toml").is_file());
 
     let reset_out = Command::new(&playground_bin)
         .arg(owned.path())
@@ -3157,4 +3392,272 @@ fn case_57_playground_refuses_unmarked_workspace_and_symlink_but_resets_owned_di
         );
         assert!(real_dir.path().join("keep.txt").is_file());
     }
+}
+
+#[test]
+fn passthrough_single_repo_raw_nul_and_binary_bytes_and_json_utf8_guard_e2e() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["alpha", "beta"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master"])
+        .expect("v5");
+
+    let alpha = ws.repo("alpha").expect("alpha");
+    let raw_binary: &[u8] = &[0xff, 0xfe, 0x00, 0x80, b'B', b'I', b'N'];
+    fs::write(alpha.path().join("raw.bin"), raw_binary).expect("write raw.bin");
+    alpha.run_git(&["add", "raw.bin"]).expect("stage raw.bin");
+    alpha
+        .run_git(&["commit", "-m", "add binary"])
+        .expect("commit raw.bin");
+    let blob_oid = alpha
+        .run_git(&["rev-parse", "HEAD:raw.bin"])
+        .expect("blob oid")
+        .stdout
+        .trim()
+        .to_string();
+
+    alpha.write_file("nul_test.txt", "dirty\n").expect("dirty");
+
+    // 1. Single-repo `status -z` must match native `git status -z` byte-for-byte!
+    let git_status_z = Command::new("git")
+        .arg("-C")
+        .arg(alpha.path())
+        .args(["status", "-z"])
+        .output()
+        .expect("git status -z");
+    let mogit_status_z = Command::new(MOGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args(["--repos", "alpha", "status", "-z"])
+        .output()
+        .expect("mogit status -z");
+    assert_eq!(mogit_status_z.status.code(), Some(0));
+    assert_eq!(mogit_status_z.stdout, git_status_z.stdout);
+
+    // 2. `--json status -z` preserves valid UTF-8 NUL bytes (`\u0000`) inside `raw_outputs`.
+    let (jz_code, jz_json) =
+        run_mogit_json(ws.root(), &["--repos", "alpha", "--json", "status", "-z"]);
+    assert_eq!(jz_code, 0);
+    let raw_out = find_repo(&jz_json, "alpha")["raw_outputs"][0]["stdout"]
+        .as_str()
+        .expect("raw stdout");
+    assert!(raw_out.contains('\0'));
+
+    // 3. Single-repo `cat-file blob <oid>` writes exact non-UTF-8 binary bytes with ZERO lossy corruption!
+    let mogit_blob = Command::new(MOGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args(["--repos", "alpha", "cat-file", "blob", &blob_oid])
+        .output()
+        .expect("mogit cat-file blob");
+    assert_eq!(mogit_blob.status.code(), Some(0));
+    assert_eq!(mogit_blob.stdout.as_slice(), raw_binary);
+
+    // 4. `--json cat-file blob <oid>` rejects non-UTF-8 binary stdout instead of emitting U+FFFD!
+    let (jb_code, jb_json) = run_mogit_json(
+        ws.root(),
+        &["--repos", "alpha", "--json", "cat-file", "blob", &blob_oid],
+    );
+    assert_eq!(jb_code, 1);
+    assert_eq!(jb_json["status"], "failed");
+    assert!(
+        !jb_json.to_string().contains('\u{fffd}'),
+        "JSON envelope must never silently substitute U+FFFD"
+    );
+}
+
+#[test]
+fn passthrough_piped_stdin_single_vs_multi_repo_and_piped_log_broken_pipe_e2e() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let ws = MockWorkspace::builder()
+        .with_repos(["alpha", "beta"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("build ws");
+    ws.write_default_config_v5("master", &["master"])
+        .expect("v5");
+
+    let alpha = ws.repo("alpha").expect("alpha");
+    alpha.write_file("stdin.txt", "hello\n").expect("write");
+    alpha.stage(&["stdin.txt"]).expect("stage");
+
+    // 1. Multi-repo piped `commit -F -` MUST fail with exit 4 before touching any repo.
+    let mut multi_child = Command::new(MOGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args(["commit", "-F", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn multi stdin commit");
+    multi_child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"feat: multi stdin\n")
+        .expect("write stdin");
+    let multi_out = multi_child.wait_with_output().expect("wait multi");
+    assert_eq!(multi_out.status.code(), Some(4));
+
+    // 2. Single-repo piped `mogit --repos alpha commit -F -` forwards exact stdin bytes.
+    let mut single_child = Command::new(MOGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args(["--repos", "alpha", "commit", "-F", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn single stdin commit");
+    single_child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"feat: piped stdin message\n")
+        .expect("write stdin");
+    let single_out = single_child.wait_with_output().expect("wait single");
+    assert_eq!(
+        single_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&single_out.stderr)
+    );
+    assert_eq!(
+        alpha
+            .run_git(&["log", "-1", "--format=%s"])
+            .expect("log -1")
+            .stdout
+            .trim(),
+        "feat: piped stdin message"
+    );
+
+    // 3. Piped `mogit log -5` writes plain grouped text without ANSI, and early downstream close exits cleanly.
+    for i in 0..8 {
+        alpha
+            .commit_file(format!("f{i}.txt"), "x\n", &format!("c{i}"))
+            .expect("commit");
+    }
+    let log_res = run_mogit(ws.root(), &["log", "-3", "--oneline"]);
+    assert_eq!(log_res.exit_code, 0);
+    assert!(!log_res.stdout.contains('\x1b'));
+    assert!(log_res.stdout.contains("=== alpha ==="));
+    assert!(log_res.stdout.contains("=== beta ==="));
+
+    let mut early_close = Command::new(MOGIT_BIN)
+        .arg("-C")
+        .arg(ws.root())
+        .args(["log", "--stat"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn piped mogit log");
+    {
+        let stdout = early_close.stdout.take().expect("stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        // Drop `reader` (closing stdout pipe immediately!)
+    }
+    let early_status = early_close.wait().expect("wait early_close");
+    assert_eq!(early_status.code(), Some(0));
+}
+
+#[test]
+fn passthrough_worktree_root_validation_and_root_repo_zero_mogit_pollution_e2e() {
+    // 1. Subdir falling inside parent git repo & duplicate canonical worktree roots fail pre-execution.
+    let ws = MockWorkspace::builder()
+        .with_repos(["alpha", "beta"])
+        .with_bare_remotes(false)
+        .build()
+        .expect("build ws");
+    fs::create_dir_all(ws.repo("alpha").expect("alpha").path().join("sub")).expect("mkdir sub");
+    ws.write_config_v5(
+        r#"version = 5
+[workspace]
+default_profile = "default"
+[[repos]]
+name = "alpha_sub"
+path = "alpha/sub"
+tags = ["default"]
+[[repos]]
+name = "beta"
+path = "beta"
+tags = ["default"]
+[profiles.default]
+include_tags = ["default"]
+"#,
+    )
+    .expect("write subdir cfg");
+    let (sub_code, sub_json) = run_mogit_json(ws.root(), &["--json", "checkout", "-b", "nope"]);
+    assert_eq!(sub_code, 1);
+    assert_eq!(sub_json["status"], "failed");
+    assert_ne!(
+        ws.repo("beta")
+            .expect("beta")
+            .current_branch()
+            .expect("branch")
+            .as_deref(),
+        Some("nope"),
+        "pre-execution worktree root check must fail before mutating sibling repo `beta`"
+    );
+
+    ws.write_config_v5(
+        r#"version = 5
+[workspace]
+default_profile = "default"
+[[repos]]
+name = "alpha1"
+path = "alpha"
+tags = ["default"]
+[[repos]]
+name = "alpha2"
+path = "./alpha"
+tags = ["default"]
+[profiles.default]
+include_tags = ["default"]
+"#,
+    )
+    .expect("write dup cfg");
+    let (dup_code, dup_json) = run_mogit_json(ws.root(), &["--json", "status"]);
+    assert_eq!(dup_code, 1);
+    assert_eq!(dup_json["status"], "failed");
+
+    // 2. Root repo (`path = "."`) running `mogit add .` must NEVER create `.mogit/lock` or `.mogit/runs`.
+    let root_dir = TempDir::new().expect("root repo dir");
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(root_dir.path())
+            .args(["init", "-b", "master"])
+            .status()
+            .expect("git init")
+            .success()
+    );
+    fs::create_dir_all(root_dir.path().join(".mogit")).expect("mkdir .mogit");
+    fs::write(
+        root_dir.path().join(".mogit/config.toml"),
+        r#"version = 5
+[workspace]
+default_profile = "default"
+[[repos]]
+name = "root"
+path = "."
+tags = ["default"]
+[profiles.default]
+include_tags = ["default"]
+"#,
+    )
+    .expect("write root config");
+    fs::write(root_dir.path().join("hello.txt"), "hello\n").expect("write hello");
+
+    let add_res = run_mogit(root_dir.path(), &["add", "hello.txt"]);
+    assert_eq!(add_res.exit_code, 0, "stderr: {}", add_res.stderr);
+    assert!(!root_dir.path().join(".mogit/lock").exists());
+    assert!(!root_dir.path().join(".mogit/runs").exists());
+    assert!(!root_dir.path().join(".mogit/history.jsonl").exists());
 }

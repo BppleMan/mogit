@@ -1,0 +1,22 @@
+[package]
+name = "mogit-tui"
+description = "Main-screen two-zone terminal UI and interactive prompts for mogit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/mogit-tui"
+readme = "../../README.md"
+keywords.workspace = true
+categories = ["command-line-interface"]
+exclude = [".claude/**"]
+
+[dependencies]
+console.workspace = true
+inquire.workspace = true
+mogit-core.workspace = true
+mogit-git.workspace = true
+thiserror.workspace = true

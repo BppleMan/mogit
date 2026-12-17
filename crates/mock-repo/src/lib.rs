@@ -1,4 +1,4 @@
-use git_wrapper::{
+use mogit_git::{
     DEFAULT_LOCAL_TIMEOUT, ExecutionMode, GitError, GitInvocation, GitOutput, GitRepo, GitRunner,
     Oid, ProcessGitRunner,
 };
@@ -77,8 +77,20 @@ impl MockRepo {
     }
 
     fn configure_test_identity(&self) -> Result<(), MockRepoError> {
-        self.run_git(&["config", "user.name", "mgit-test"])?;
-        self.run_git(&["config", "user.email", "mgit-test@example.com"])?;
+        let config_path = self.path.join(".git").join("config");
+        if config_path.is_file() {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().append(true).open(&config_path)?;
+            file.write_all(
+                b"\n[user]\n\tname = mogit-test\n\temail = mogit-test@example.com\n\
+                  [commit]\n\tgpgsign = false\n\
+                  [tag]\n\tgpgsign = false\n\
+                  [core]\n\tautocrlf = false\n",
+            )?;
+            return Ok(());
+        }
+        self.run_git(&["config", "user.name", "mogit-test"])?;
+        self.run_git(&["config", "user.email", "mogit-test@example.com"])?;
         self.run_git(&["config", "commit.gpgsign", "false"])?;
         self.run_git(&["config", "tag.gpgsign", "false"])?;
         self.run_git(&["config", "core.autocrlf", "false"])?;
@@ -659,16 +671,16 @@ impl MockWorkspace {
         self.write_root_config(&content)
     }
 
-    /// Writes raw V5 TOML content into `<workspace_root>/.mgit/config.toml`.
+    /// Writes raw V5 TOML content into `<workspace_root>/.mogit/config.toml`.
     pub fn write_config_v5(&self, content: &str) -> Result<PathBuf, MockRepoError> {
-        let dir = self.workspace_root.join(".mgit");
+        let dir = self.workspace_root.join(".mogit");
         fs::create_dir_all(&dir)?;
         let path = dir.join("config.toml");
         fs::write(&path, content)?;
         Ok(path)
     }
 
-    /// Writes a valid default V5 `.mgit/config.toml` listing all repositories in this workspace.
+    /// Writes a valid default V5 `.mogit/config.toml` listing all repositories in this workspace.
     pub fn write_default_config_v5(
         &self,
         main: &str,
@@ -794,5 +806,39 @@ mod tests {
             ws.root().to_path_buf()
         };
         assert!(root_path.join("alpha").is_dir());
+    }
+
+    #[test]
+    fn mock_repo_init_configures_deterministic_identity_and_signing_flags() {
+        let ws = TempWorkspace::new().expect("temp ws");
+        let repo = super::MockRepo::init(ws.root().join("alpha"), "main").expect("init repo");
+        assert_eq!(
+            repo.run_git(&["config", "--get", "user.name"])
+                .expect("user.name")
+                .stdout
+                .trim(),
+            "mogit-test"
+        );
+        assert_eq!(
+            repo.run_git(&["config", "--get", "user.email"])
+                .expect("user.email")
+                .stdout
+                .trim(),
+            "mogit-test@example.com"
+        );
+        assert_eq!(
+            repo.run_git(&["config", "--get", "commit.gpgsign"])
+                .expect("commit.gpgsign")
+                .stdout
+                .trim(),
+            "false"
+        );
+        assert_eq!(
+            repo.run_git(&["config", "--get", "core.autocrlf"])
+                .expect("core.autocrlf")
+                .stdout
+                .trim(),
+            "false"
+        );
     }
 }

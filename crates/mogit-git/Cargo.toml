@@ -1,0 +1,29 @@
+[package]
+name = "mogit-git"
+description = "Typed non-interactive single-repository Git CLI wrapper for mogit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/mogit-git"
+readme = "../../README.md"
+keywords.workspace = true
+categories = ["development-tools"]
+exclude = [
+    ".claude/**",
+    "src/.claude/**",
+]
+
+[features]
+default = []
+test-utils = []
+
+[dependencies]
+serde = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

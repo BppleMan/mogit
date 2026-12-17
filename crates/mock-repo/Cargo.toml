@@ -1,10 +1,16 @@
 [package]
 name = "mock-repo"
+description = "Internal real-Git multi-repository test harness for mogit"
+publish = false
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
-git-wrapper.workspace = true
+mogit-git.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
