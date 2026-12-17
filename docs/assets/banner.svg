@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 200" width="920" height="200" role="img" aria-label="mogit — Lossless Git Passthrough and Zero-Checkout Polyrepo Release Engine">
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0f19"/>
+      <stop offset="52%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#0b1120"/>
+    </linearGradient>
+    <linearGradient id="border-hi" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="logo-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="arc-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#4ade80"/>
+    </linearGradient>
+    <linearGradient id="tier-line" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="65%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <radialGradient id="glow-left" cx="18%" cy="38%" r="42%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-right" cx="76%" cy="55%" r="38%">
+      <stop offset="0%" stop-color="#4ade80" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#4ade80" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1e293b" stroke-width="0.7" stroke-opacity="0.45"/>
+    </pattern>
+    <clipPath id="card-clip">
+      <rect x="1" y="1" width="918" height="198" rx="16"/>
+    </clipPath>
+    <filter id="soft-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <style>
+    .mono { font-family: ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', monospace; }
+    .sans { font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; }
+    .cur { animation: blink 1.25s steps(2, start) infinite; }
+    .flow-arc { stroke-dasharray: 5 5; animation: dashflow 1.8s linear infinite; }
+    .t0 { transform-box: fill-box; transform-origin: center; animation: tierpulse 3.6s ease-in-out infinite 0s; }
+    .t1 { transform-box: fill-box; transform-origin: center; animation: tierpulse 3.6s ease-in-out infinite 0.7s; }
+    .t2 { transform-box: fill-box; transform-origin: center; animation: tierpulse 3.6s ease-in-out infinite 1.4s; }
+    .wip-ring { transform-box: fill-box; transform-origin: center; animation: wippulse 2.4s ease-in-out infinite; }
+    @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.18; } }
+    @keyframes dashflow { to { stroke-dashoffset: -20; } }
+    @keyframes tierpulse {
+      0%, 100% { opacity: 0.25; transform: scale(0.9); }
+      30% { opacity: 0.88; transform: scale(1.35); }
+    }
+    @keyframes wippulse {
+      0%, 100% { opacity: 0.28; transform: scale(0.95); }
+      50% { opacity: 0.82; transform: scale(1.22); }
+    }
+  </style>
+
+  <!-- Card Background & Ambient Glows -->
+  <g clip-path="url(#card-clip)">
+    <rect x="1" y="1" width="918" height="198" rx="16" fill="url(#bg-grad)"/>
+    <rect x="1" y="1" width="918" height="198" fill="url(#grid)"/>
+    <rect x="1" y="1" width="918" height="198" fill="url(#glow-left)"/>
+    <rect x="1" y="1" width="918" height="198" fill="url(#glow-right)"/>
+  </g>
+  <!-- Crisp Dual-Theme Outer & Inner Glass Borders -->
+  <rect x="1" y="1" width="918" height="198" rx="16" fill="none" stroke="#1f2937" stroke-width="1.5"/>
+  <rect x="2.2" y="2.2" width="915.6" height="195.6" rx="14.8" fill="none" stroke="url(#border-hi)" stroke-width="1"/>
+
+  <!-- ================= LEFT BRAND COLUMN ================= -->
+  <!-- Eyebrow -->
+  <g transform="translate(36, 33)">
+    <circle cx="5" cy="-4" r="3.5" fill="#4ade80"/>
+    <text x="15" y="0" class="mono" font-size="10.5" font-weight="600" letter-spacing="1.4" fill="#94a3b8">POLYREPO GIT CLI <tspan fill="#475569">·</tspan> <tspan fill="#38bdf8">RUST 2024</tspan></text>
+  </g>
+
+  <!-- Hero Wordmark -->
+  <g transform="translate(34, 86)">
+    <text x="0" y="0" class="mono" font-size="38" font-weight="800" fill="#4ade80">&gt;</text>
+    <text x="30" y="2" class="mono" font-size="50" font-weight="800" letter-spacing="-1.5" fill="url(#logo-grad)">mo<tspan fill="#f8fafc">git</tspan></text>
+    <rect x="184" y="-6" width="16" height="5" rx="1.5" fill="#4ade80" class="cur"/>
+  </g>
+
+  <!-- Bilingual Taglines -->
+  <text x="36" y="116" class="sans" font-size="14.5" font-weight="600" fill="#e2e8f0">多仓 Git 原生透传 <tspan fill="#4ade80">·</tspan> 后台零检出双轨发布引擎</text>
+  <text x="36" y="136" class="sans" font-size="11.5" font-weight="400" fill="#94a3b8">Lossless Git Passthrough &amp; Zero-Checkout Polyrepo Release Engine</text>
+
+  <!-- 3 Feature Capsule Badges -->
+  <g transform="translate(36, 154)">
+    <!-- Pill 1 -->
+    <rect x="0" y="0" width="156" height="24" rx="12" fill="#052e16" fill-opacity="0.72" stroke="#15803d" stroke-width="1"/>
+    <circle cx="13" cy="12" r="3" fill="#4ade80"/>
+    <text x="22" y="15.5" class="mono" font-size="10.2" font-weight="600" fill="#bbf7d0">Git &gt;= 2.38 ODB Merge</text>
+
+    <!-- Pill 2 -->
+    <rect x="164" y="0" width="120" height="24" rx="12" fill="#082f49" fill-opacity="0.72" stroke="#0369a1" stroke-width="1"/>
+    <circle cx="177" cy="12" r="3" fill="#38bdf8"/>
+    <text x="186" y="15.5" class="mono" font-size="10.2" font-weight="600" fill="#bae6fd">1-Line Live TUI</text>
+
+    <!-- Pill 3 -->
+    <rect x="292" y="0" width="166" height="24" rx="12" fill="#3b1d06" fill-opacity="0.68" stroke="#b45309" stroke-width="1"/>
+    <circle cx="305" cy="12" r="3" fill="#fbbf24"/>
+    <text x="314" y="15.5" class="mono" font-size="10.2" font-weight="600" fill="#fde68a">Agent JSON Envelope v1</text>
+  </g>
+
+  <!-- Subtle Vertical Divider -->
+  <line x1="506" y1="26" x2="506" y2="174" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- ================= RIGHT DUAL-TRACK TOPOLOGY HUD ================= -->
+  <g transform="translate(520, 16)">
+    <!-- HUD Glass Frame -->
+    <rect x="0" y="0" width="382" height="168" rx="12" fill="#080c14" fill-opacity="0.72" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- HUD Header -->
+    <text x="14" y="19" class="mono" font-size="9.5" font-weight="600" letter-spacing="0.8" fill="#64748b">DUAL-TRACK RELEASE ENGINE</text>
+    <rect x="268" y="7" width="100" height="16" rx="8" fill="#052e16" stroke="#166534" stroke-width="0.8"/>
+    <text x="318" y="18" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#4ade80">ZERO CHECKOUT</text>
+    <line x1="12" y1="28" x2="370" y2="28" stroke="#1e293b" stroke-width="0.8"/>
+
+    <!-- Track 1: Upper Active Worktree Track (HEAD) -->
+    <!-- Label & Dirty WIP Capsule -->
+    <text x="16" y="47" class="mono" font-size="10" font-weight="700" fill="#38bdf8">HEAD <tspan fill="#64748b" font-weight="500">(feat/pay)</tspan></text>
+    <rect x="228" y="35" width="138" height="16" rx="8" fill="#451a03" fill-opacity="0.85" stroke="#b45309" stroke-width="0.9"/>
+    <circle cx="238" cy="43" r="2.6" fill="#fbbf24"/>
+    <text x="245" y="46.2" class="mono" font-size="9" font-weight="600" fill="#fde68a">dirty wip · untouched</text>
+
+    <!-- Upper Track Line -->
+    <line x1="20" y1="64" x2="314" y2="64" stroke="#38bdf8" stroke-width="2.4" filter="url(#soft-glow)"/>
+    <line x1="314" y1="64" x2="362" y2="64" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 3" stroke-opacity="0.75"/>
+    <polygon points="366,64 359,60.5 359,67.5" fill="#38bdf8" fill-opacity="0.85"/>
+
+    <!-- Upper Track Nodes -->
+    <circle cx="42" cy="64" r="4.2" fill="#0b1120" stroke="#38bdf8" stroke-width="2.2"/>
+    <!-- Branching Source Commit Node -->
+    <circle cx="96" cy="64" r="7.5" fill="#38bdf8" fill-opacity="0.22"/>
+    <circle cx="96" cy="64" r="4.6" fill="#38bdf8" stroke="#e0f2fe" stroke-width="1.5"/>
+    <circle cx="196" cy="64" r="4.2" fill="#0b1120" stroke="#38bdf8" stroke-width="2.2"/>
+    <!-- Dirty WIP Live Node -->
+    <circle cx="296" cy="64" r="9.5" fill="#fbbf24" fill-opacity="0.24" class="wip-ring"/>
+    <circle cx="296" cy="64" r="4.8" fill="#fbbf24" stroke="#fef3c7" stroke-width="1.5"/>
+
+    <!-- ODB Merge Arc (feat/pay -> Object DB merge-tree -> test) -->
+    <path d="M 96 69 C 106 102, 124 122, 158 122" fill="none" stroke="url(#arc-grad)" stroke-width="2.2" stroke-opacity="0.45"/>
+    <path d="M 96 69 C 106 102, 124 122, 158 122" fill="none" stroke="url(#arc-grad)" stroke-width="2.4" class="flow-arc" filter="url(#soft-glow)"/>
+
+    <!-- ODB Badge on Arc -->
+    <rect x="34" y="88" width="98" height="17" rx="5" fill="#064e3b" fill-opacity="0.9" stroke="#10b981" stroke-width="0.9"/>
+    <text x="83" y="99.8" text-anchor="middle" class="mono" font-size="9.2" font-weight="600" fill="#a7f3d0">merge-tree ODB</text>
+
+    <!-- Track 2: Lower Background Release Track (test) -->
+    <text x="16" y="125" class="mono" font-size="10" font-weight="700" fill="#94a3b8">test</text>
+    <!-- Pre-merge baseline -->
+    <line x1="48" y1="122" x2="158" y2="122" stroke="#475569" stroke-width="2" stroke-dasharray="3 3"/>
+    <circle cx="68" cy="122" r="3.6" fill="#1e293b" stroke="#64748b" stroke-width="1.8"/>
+
+    <!-- Post-merge Tiered Push Line -->
+    <line x1="158" y1="122" x2="352" y2="122" stroke="url(#tier-line)" stroke-width="2.6" filter="url(#soft-glow)"/>
+    <polygon points="358,122 350,118 350,126" fill="#38bdf8"/>
+
+    <!-- Dual-Parent ODB Merge Commit Node -->
+    <circle cx="158" cy="122" r="8.2" fill="#4ade80" fill-opacity="0.22"/>
+    <circle cx="158" cy="122" r="4.8" fill="#052e16" stroke="#4ade80" stroke-width="2.4"/>
+
+    <!-- Tier 0 -> Tier 1 -> Tier 2 Illuminated Push Nodes -->
+    <!-- Tier 0 -->
+    <circle cx="214" cy="122" r="8" fill="#4ade80" class="t0"/>
+    <circle cx="214" cy="122" r="4.6" fill="#4ade80" stroke="#dcfce7" stroke-width="1.4"/>
+    <text x="214" y="142" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#4ade80">Tier 0</text>
+    <text x="214" y="154" text-anchor="middle" class="mono" font-size="8.8" fill="#94a3b8">core</text>
+
+    <!-- Tier 1 -->
+    <circle cx="274" cy="122" r="8" fill="#4ade80" class="t1"/>
+    <circle cx="274" cy="122" r="4.6" fill="#4ade80" stroke="#dcfce7" stroke-width="1.4"/>
+    <text x="274" y="142" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#4ade80">Tier 1</text>
+    <text x="274" y="154" text-anchor="middle" class="mono" font-size="8.8" fill="#94a3b8">auth-svc</text>
+
+    <!-- Tier 2 -->
+    <circle cx="334" cy="122" r="8" fill="#38bdf8" class="t2"/>
+    <circle cx="334" cy="122" r="4.6" fill="#38bdf8" stroke="#e0f2fe" stroke-width="1.4"/>
+    <text x="334" y="142" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#38bdf8">Tier 2</text>
+    <text x="334" y="154" text-anchor="middle" class="mono" font-size="8.8" fill="#94a3b8">order-svc</text>
+  </g>
+</svg>

@@ -1,292 +1,220 @@
-# mogit
+<div align="center">
 
-`mogit` 是一个纯粹的多仓库 Git 命令行工具，设计理念为**“默认透传，按需适配”**：
+![mogit](docs/assets/banner.svg)
 
-- **日常 Git 原生直通**：把日常命令开头的 `git` 换成 `mogit`（加上选仓参数），即可在多个仓库并发或按序执行原生 Git 命令、Git 全局选项（如 `-c key=val`）以及各仓自定义的 Git 别名。
-- **跨仓编排自有命令**：当需要**后台零检出双轨合并、外部测试审核门禁（`--prepare`）、按依赖拓扑分层推送、冲突断点续跑与安全回滚**时，显式使用 `mogit deploy`（辅以 `setup`、`rename`、`exec` 共 4 个自有命令）。
-- **同时服务人类终端与 AI Agent**：人类终端留在主屏幕呈现单行仓库看板、统一分页与前台交互，不破坏终端原生回滚；脚本与 AI Agent 通过前置 `--json` / `--jsonl` / `--non-interactive` 获得零交互阻塞、零 ANSI 污染的结构化输出与确定性退出码。
+[![Crates.io](https://img.shields.io/crates/v/mogit.svg)](https://crates.io/crates/mogit)
+[![docs.rs](https://docs.rs/mogit/badge.svg)](https://docs.rs/mogit)
+![Rust 1.89+ (2024)](https://img.shields.io/badge/rust-1.89%2B%20(2024)-orange.svg)
+![Git >= 2.38](https://img.shields.io/badge/git-%3E%3D%202.38-F05032.svg)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+**默认无损透传 Git · 后台零检出双轨合并 · 人机双模一体的多仓库 Git 编排器**
+
+[核心亮点](#核心亮点) · [快速上手](#快速上手) · [前缀路由](#前缀路由) · [实战工作流](#实战工作流) · [配置](#配置) · [AI Agent](#ai-agent) · [架构与文档](#架构与文档)
+
+</div>
+
+<div align="center">
+
+![mogit zero-checkout deploy demo](docs/assets/hero-deploy.svg)
+
+*`core` 与 `order-svc` 在 `feat/payment` 上保留未提交脏代码（`wip_fx.rs`、`wip_refund.rs`），直接后台完成跨仓对象库双父合并并按 `core → auth-svc → order-svc` 分层推送——**零 `stash`、零切分支、零 IDE 重建索引**（[原始 asciinema 录像](docs/assets/hero-deploy.cast)）。*
+
+</div>
 
 ---
 
-## 核心特性
+## 核心亮点
 
-- **全量 Git 参数无损透传 + 按需只读适配**：任何未专门适配的 Git 子命令、新版本选项或仓库本地 `alias` 均可直接跨仓运行；对 `status`、`switch`、`fetch`、`commit`、`merge`、`push`、`log` 等高频命令提供只读观察适配（不改写用户 `argv`、不夹带私货参数、不重复执行写操作）。
-- **后台零检出合并（`deploy`）**：当目标分支未在当前工作区检出且无冲突时，`mogit deploy` 直接在 Git 对象库（`merge-tree` + `commit-tree` + CAS `update-ref`）完成双父合并——**不切分支、不打断手头写了一半的未提交代码、不触发 IDE 重建索引**。
-- **两步外部验证门禁（`deploy --prepare`）**：合并完成后冻结候选仓库与目标提交 OID（`new_target_oid`）并停在推送前，供外部跑编译测试、SQL 校验或人工评审；通过后执行 `mogit deploy --resume --run-id <id>` 精确推送已批准的提交（若本地或远端目标发生偏移则自动拦截拒推）。
-- **冲突只展开出问题的仓库**：发布前全仓先做零副作用预演；遇到冲突时，可仅将发生冲突的仓库切到目标分支进入标准 `MERGE_HEAD` 状态，在 IntelliJ IDEA / VS Code 中解决后用 `mogit deploy --resume` 续跑并自动切回原分支，或用 `mogit deploy --abort` 安全撤回**未推送**的本地合并。
-- **按依赖拓扑分层推送**：支持通过 `depends_on` 或 `push_tier` 定义发布推送先后顺序，低层失败自动阻断高层；历史 V0–V4 根目录 `config.toml` 在打开时自动无感升级至 `.mogit/config.toml`。
+`mogit` 遵循**“默认透传，按需适配”**：把日常命令开头的 `git` 换成 `mogit`，即可跨多仓并发或串行执行完整原生 Git；当需要后台零检出合并、推前验证门禁、拓扑分层推送与断点恢复时，交给 `mogit deploy`。
+
+| 场景痛点 | 手写循环脚本 / 传统重型多仓工具 | `mogit` |
+| :--- | :--- | :--- |
+| **日常 Git 覆盖率** | 参数拼接脆弱、交互式 `add -p` / `rebase -i` 卡死，或自造子命令集吞参数、篡改默认语义 | **默认无损透传**：除 4 个自有命令外，任意 Git 子命令、`-c key=val` 与仓库本地 `alias` 原样直通 |
+| **提测合并打断开发** | 强制干净工作树，逐仓 `stash → checkout → merge → 切回`，触发 IDE 全量重建索引 | **后台零检出合并**：`HEAD != target` 且无冲突时直写对象库（`merge-tree` + `commit-tree` + CAS `update-ref`），脏代码纹丝不动 |
+| **多仓冲突与推前审核** | 中途报错留在半成品现场，或全仓盲目切分支、合并与远端推送强绑无隔离验证点 | **外科手术式冲突 & `--prepare` 门禁**：冲突仅展开问题仓进 `MERGE_HEAD`；`--prepare` 冻结候选集与目标 OID 待外部测试，漂移自动拒推 |
+| **微服务依赖顺序** | 靠人脑记发布顺序手工分批 `git push`，或粗暴拦截日常普通 `git push` | **拓扑分层推送**：`deploy` 按 `depends_on` / `push_tier` 升序推送，低层失败阻断高层；普通 `mogit push` 保持 100% 原生语义 |
+| **人类终端与 AI 协同** | 文本刷屏淹没报错、全屏 TUI 吞没终端原生回滚，或 ANSI 转义符污染自动化管道 | **人机双模一体**：主屏双区单行看板 + 统一分页器；前置 `--json` / `--jsonl` 提供零阻塞 `schema_version = 1` 信封与确定性双层退出码 |
 
 ---
 
-## 环境要求与安装
+## 快速上手
 
-- **Git**：`>= 2.38.0`（零检出对象库合并依赖新版 `git merge-tree --write-tree`）
-- **Rust**：`rustc >= 1.89`（Rust 2024 Edition）
+### 1. 安装
 
-从 crates.io 安装：
+要求系统 **Git `>= 2.38.0`**（零检出对象库合并依赖 `git merge-tree --write-tree`）；源码编译需 **Rust `>= 1.89`**（2024 Edition）。
 
 ```bash
+# 从 crates.io 安装
 cargo install mogit
-```
 
-或在源码仓库根目录本地编译安装：
-
-```bash
+# 或在源码仓库根目录编译安装
 cargo install --path .
 ```
 
-验证安装：
+### 2. 30 秒接管多仓工作区
 
 ```bash
-mogit --version
-mogit --help
-```
+cd your-workspace
 
----
-
-## 命令行语法与严格前缀规则
-
-```text
-mogit [mogit 全局参数...] [--] <命令> [命令参数...]
-```
-
-1. **`mogit` 全局参数必须写在 `<命令>` 之前**：
-   `mogit` 从左向右只消费认识的全局前缀，遇到第一个非全局参数（即 `<命令>` 或 `-c` 等 Git 全局参数）立即停止，把后续所有参数原封不动交给对应自有命令或原生 `git`。
-   - 正确：`mogit --json status`、`mogit --repos core,api push`、`mogit -C /path/to/ws --repos core log -5`
-   - 注意区别：`mogit status --json` 中的 `--json` 在命令名之后，会被原样传给 `git status --json`（不会开启 `mogit` 的 JSON 模式）！
-2. **用 `--` 强制走 Git 透传**：
-   当你的 Git 别名与 `mogit` 自有命令重名，或需要向 `git` 传递顶层全局选项时，在 `mogit` 全局前缀末尾加一个独立的 `--`：
-   ```bash
-   # 调用各仓名为 deploy 的 Git alias，而非 mogit deploy
-   mogit --repos core -- deploy
-
-   # 向底层 git 传递顶层选项 --no-pager
-   mogit -- --no-pager log -3
-   ```
-   （命令内部的 `--`，如 `mogit add -- src/a.rs`，仍原样保留给 Git。）
-3. **预演（`--dry-run`）不猜测、不退化为实跑**：
-   - 前置 `mogit --dry-run <自有命令>`（如 `mogit --dry-run deploy ...`、`mogit --dry-run setup --scan`）用于 `mogit` 自有工作流的零副作用预演；
-   - 对通用 Git 命令传入前置 `mogit --dry-run <git-cmd>` 会在**执行前直接拒绝（退出码 `4`）**，防止不支持预演的命令被误跑。需要 Git 原生预演时，请按 Git 原生写法放在子命令后，例如：`mogit push --dry-run origin main`。
-
-### `mogit` 全局前缀选项一览
-
-```text
--C, --cwd <PATH>         指定工作区起始目录（向上查找 .mogit/config.toml 或旧版根 config.toml）
-    --profile <NAME>     按配置中的 [profiles.<NAME>] 筛选仓库
-    --repos <a,b>        仅操作指定仓库（逗号分隔或重复传参；未同时传 --profile 时直接从全量仓库选取，不受 default_profile 限制）
-    --exclude <c,d>      从已选集合中排除指定仓库
-    --dry-run            mogit 自有命令零副作用预演（通用 Git 命令请用原生写法如 mogit push --dry-run）
--y, --yes                自动确认 mogit 自有交互提示（如 deploy 推前确认；绝不给 Git 注入 --force 或代答交互式 Git）
--v, --verbose            附带打印底层 git 或外部命令的原始 stdout/stderr
-    --non-interactive    禁用交互提示与终端原地刷新，输出无 ANSI 转义符的纯文本
-    --json               输出单条 JSON Envelope (schema_version = 1)
-    --jsonl              按行流式输出 NDJSON 事件（repo_finished / warning / run_finished）
-```
-
-> **中断约定（`Ctrl-C`）**：按第 1 次 `Ctrl-C` 时，`mogit` 停止派发新任务、向在途子进程组转发一次中断并协作等待退出（对 `deploy` 还原临时切换过的工作树）后以退出码 `130` 结束；若子进程或 Hook 卡死，按第 2 次 `Ctrl-C` 会立即对活动子进程组发送 `SIGKILL` 强制终止。
-
----
-
-## 快速开始
-
-### 1. 初始化新工作区（`mogit setup`）
-
-假设目录结构如下（父目录下包含多个 Git 子仓库，或父目录本身也是 Git 仓库）：
-
-```text
-my-workspace/
-├── core/
-├── service-order/
-└── service-user/
-```
-
-在工作区根目录执行：
-
-```bash
-cd my-workspace
-# 可先预演即将生成的配置
-mogit --dry-run setup --scan
-
-# 正式扫描并创建 .mogit/config.toml（已存在时拒绝覆盖）
+# 1. 扫描当前目录及一级子目录中的 Git 仓库，生成 .mogit/config.toml
+#    （支持前置 --dry-run 预演；配置已存在时拒覆写；把 init 留给原生 Git）
 mogit setup --scan
-```
 
-*（注：工作区初始化使用 `mogit setup --scan`，把 `init` 留给原生 Git。）*
-
-### 2. 历史 `config.toml`（V0–V4）自动无感迁移
-
-如果工作区根目录已有历史 `mogit` 的 `config.toml`（V0–V4），**无需手工运行任何迁移命令**：
-
-- 运行任意常规 `mogit` 命令打开该工作区时，`mogit` 会在校验历史配置签名（绝不误碰业务项目自己的 `config.toml`）并探测 `.mogit/lock` 无排他写锁后，通过 `.mogit/migrate.lock` 串行加锁，将仓库列表、受保护分支、MRU 分支记忆及 `prod != main` 时的 `[flows.prod]` 路由原子写入 `.mogit/config.toml`（V5），并直接删除旧根目录 `config.toml`（不生成 `.bak` 残留备份文件）。
-- 前置 `--dry-run` 预演模式下仅在内存中完成 V0–V4 → V5 转换，保持严格的零写盘语义。
-- `mogit config ...` 直接透传给各仓库原生 `git config`。
-
----
-
-## 命令总览：两类入口
-
-### 一、4 个 `mogit` 自有命令
-
-| 命令 | 用途 |
-| :--- | :--- |
-| `mogit deploy` | 跨仓双轨合并与分层发布引擎：支持直接合并推送、`--dry-run` 虚拟预演、`--local-only` 纯本地合并完成、`--prepare` 推前冻结候选等待外部测试、`--resume [--run-id <ID>]` 断点续跑、`--abort [--run-id <ID>]` 安全回滚未推送合并 |
-| `mogit setup [--scan]` | 扫描当前目录及一级子目录中的 Git 仓库，生成 `.mogit/config.toml`（V5） |
-| `mogit rename` | 按前缀批量重命名本地分支（受 `protected` 保护，可选 `--delete-remote` 配合持久化账本安全推送新分支并带租约删除远端旧分支） |
-| `mogit exec` | `mogit exec [--shell] [--timeout <SECS>] -- <CMD> [ARGS...]`，在选中仓库根目录下批量执行任意外部命令 |
-
-### 二、通用 Git 透传与只读适配
-
-除上述 4 个自有命令外，**所有 Git 命令与仓库本地别名**均直接在选中仓库执行原生 Git：
-
-| 常用示例 | 行为说明 |
-| :--- | :--- |
-| `mogit status` / `mogit status -sb` | 裸 `mogit status` 展示多仓实时单行看板（`GIT_OPTIONAL_LOCKS=0` 零写锁）；带显式格式参数（如 `-sb`、`--porcelain=v2 -z`）时保留 Git 原始输出 |
-| `mogit fetch` / `mogit fetch --all --prune` | 按各仓自身 Git 配置拉取远端，不强加 `--prune` 或隐式移动本地分支 |
-| `mogit switch <branch>` / `mogit checkout -- <file>` | 遵循原生 Git 分支切换与路径恢复语义（恢复文件不会误报为切换分支） |
-| `mogit add -- <path>` + `mogit commit -m "<msg>"` | 遵循原生 Git 暂存区（index）与提交语义，支持部分暂存、`-a`、`--amend`、交互提交与 `add -p` |
-| `mogit merge <branch>` / `mogit push` | 原生合入各仓当前 `HEAD` / 按 Git `upstream` 与 `push.default` 原生推送（不建发布检查点、不套用发布分层或自动变基） |
-| `mogit log` / `mogit diff` / `mogit show` | 多仓 TTY 下裸 `mogit log` 可选单仓或全部，长输出通过单一统一分页器按仓分组浏览（按 `q` 立即停止后续取数并回收子进程） |
-| `mogit rebase` / `stash` / `branch` / `config` / `<alias>` | 原样透传给各仓 Git；交互式命令（如 `rebase -i`）自动释放看板并按仓串行接管前台终端 |
-
----
-
-## 常见工作流指南
-
-### 1. 查看状态、日志与日常分支操作
-
-```bash
-# 查看多仓看板（当前分支、脏文件、远端 ahead/behind、在途操作与待恢复的 deploy 提示）
+# 2. 查看全仓实时单行看板（GIT_OPTIONAL_LOCKS=0 零写锁）
 mogit status
 
-# 使用原生精简格式查看指定仓库
-mogit --repos core,service-order status -sb
-
-# 拉取远端更新
-mogit fetch --prune
-
-# 批量创建或切换功能分支
-mogit switch -c feature/payment
-mogit switch feature/payment
-
-# 查看最近提交日志（多仓统一分页；管道下自动输出纯文本）
-mogit --repos core,service-order log --oneline -5
+# 3. 像用原生 git 一样跨仓切分支、拉取、查日志
+mogit switch -c feat/payment
 ```
 
-### 2. 跨仓按路径精确暂存与提交（`add` + `commit`）
+> **老工作区（V0–V4 根 `config.toml`）零操作无感升级**：无需执行任何迁移命令。常规 `mogit` 命令打开工作区时，会先校验历史配置签名（绝不误碰业务项目自身的 `config.toml`）并探测 `.mogit/lock` 无排他写锁，随后通过 `.mogit/migrate.lock` 串行加锁将拓扑、`protected`、MRU 分支及 `prod != main` 时的 `[flows.prod]` 原子写入 `.mogit/config.toml`（V5）并删除旧文件（零 `.bak` 残留）。`--dry-run` 下仅做纯内存转换零写盘；`mogit config ...` 原样透传给 `git config`。
 
-不同仓库修改了不同文件时，按原生 Git 习惯先检查已有暂存区、按仓暂存路径、核对暂存差异后再统一提交：
+---
 
-```bash
-# 1. 先检查目标仓库是否已有暂存内容
-mogit --repos core,service-order diff --cached
+## 前缀路由
 
-# 2. 按仓库暂存各自需要提交的路径
-mogit --repos core add -- src/order.rs
-mogit --repos service-order add -- src/handler.rs tests/order_test.rs
+`mogit` 采用无歧义的**严格左向右前缀解析器**，绝不向后猜测或回扫你的 Git 参数：
 
-# 3. 核对即将提交的精确差异
-mogit --repos core,service-order diff --cached
-
-# 4. 跨仓统一提交（部分暂存文件中未暂存的工作区修改会按 Git 原生语义完整保留在工作树）
-mogit --repos core,service-order commit -m "feat(order): 对齐订单状态枚举"
+```text
+mogit  --repos core,api  --json  [--]  status -sb
+│      └───────┬──────────────┘  └─┬┘  └────┬───┘
+│              │                   │        └─► 3. 原样交给自有命令或 git
+│              │                   └─► 2. 可选独立 --：强制直通原生 Git
+│              └─► 1. mogit 全局前置参数（左向右消费，遇首个非前置项即停）
+└─► 顶层入口（连报错路径也绝不回扫命令名之后的尾部参数）
 ```
 
-### 3. 跨仓合并与分层发布（`mogit deploy`）
+- **前置即全局，后置归命令**：`mogit --json status -sb` 开启 JSON 模式并在各仓跑 `git status -sb`；而 `mogit status --json` 会把 `--json` 原样传给 `git status`（**不会**开启 `mogit` JSON 模式）。
+- **独立 `--` 强制直通 Git**：当仓库 Git `alias` 与自有命令同名，或需传 Git 顶层选项时，在前置末尾加 `--`，如 `mogit --repos core -- deploy`、`mogit -- --no-pager log -3`（命令内部的 `--` 如 `mogit add -- src/a.rs` 仍保留给 Git）。
+- **预演 `--dry-run` 绝不静默退化**：前置 `mogit --dry-run <自有命令>` 用于零副作用预演；对通用 Git 命令传前置 `mogit --dry-run push` 会在**执行前直接拒绝（退出码 `4`）**，原生预演请后置为 `mogit push --dry-run origin main`。
 
-`mogit deploy` 专职负责跨仓免检出双轨合并、发布候选隔离、分层推送与恢复，提供 4 种运行模式与 2 个恢复动作：
+<details>
+<summary><strong>展开查看：全部全局前置选项速查表与两段式 Ctrl-C 中断契约</strong></summary>
+
+| 前置选项 | 作用说明 |
+| :--- | :--- |
+| `-C, --cwd <PATH>` | 以 `<PATH>` 为起点向上查找 `.mogit/config.toml`（或已验证签名的旧版根 `config.toml`） |
+| `--profile <NAME>` | 按 `[profiles.<NAME>]` 筛选仓库；与 `--repos` 同时传入时取交集 |
+| `--repos <a,b>` | 仅操作指定仓库（逗号分隔或重复传参；禁止空项；未传 `--profile` 时从全量 `[[repos]]` 选取，跳过 `default_profile`） |
+| `--exclude <c,d>` | 从已选集合中排除指定仓库（未知仓名或排除后为空直接退出码 `4` 拒绝） |
+| `--dry-run` | `mogit` 自有命令（`deploy` / `setup` / `rename` / `exec`）零副作用预演 |
+| `-y, --yes` | 自动确认 `mogit` 自有交互提示（如 `deploy` 推前确认；绝不给 Git 注入 `--force` 或代答交互式 Git） |
+| `-v, --verbose` | 人类终端模式下附带输出底层 `git` 或 `exec` 的原始 `stdout` / `stderr` |
+| `--non-interactive` | 禁用交互提示与终端光标原地刷新，输出零 ANSI 转义符的纯文本 |
+| `--json` / `--jsonl` | 输出单条 `schema_version = 1` JSON Envelope / 按行流式输出 NDJSON 事件（二者互斥） |
+| `-h, --help` / `-V, --version` | 查看 `mogit` 顶层帮助或版本号（`mogit log --help` 则原样透传给 `git log --help`） |
+| `--` | 结束 `mogit` 前置参数，强制将后续参数交给通用 Git 透传执行器 |
+
+> **两段式中断（`Ctrl-C`）**：第 1 次 `Ctrl-C` 停止派发新任务、向在途子进程组（`-pgid`）转发信号并协作等待退出（`deploy` 自动还原临时切换过的工作树），以退出码 `130` 结束；若子进程或 Hook 卡死，第 2 次 `Ctrl-C` 立即向活动子进程组发送 `SIGKILL` 强制终止。
+
+</details>
+
+---
+
+## 实战工作流
+
+### 1. 命令全景：4 个自有命令 + 全量原生 Git 透传
+
+| 入口类别 | 命令与核心契约 |
+| :--- | :--- |
+| **`mogit deploy`** | 跨仓双轨合并与分层发布：`(--from <REF> --to <REF> \| --flow <NAME>)`、`--no-fetch`、`--materialize-conflicts`、`--restore original\|source\|none`、`--missing-branch skip\|fail`，支持直接发布、`--dry-run`、`--local-only`、`--prepare`、`--resume [--run-id <ID>]`、`--abort [--run-id <ID>]` |
+| **`mogit setup`** | `mogit setup [--scan]`：扫描当前目录与一级非隐藏子目录中的 Git 仓库，生成 `.mogit/config.toml`（V5） |
+| **`mogit rename`** | `mogit rename [--branches <b1,b2>] [--from-prefix <OLD>] [--to-prefix <NEW>] [--delete-remote]`：受 `protected` 保护的批量前缀改分支，配合持久化账本先推新分支再带租约删远端旧分支 |
+| **`mogit exec`** | `mogit exec [--timeout <SECS>] [--shell] -- <CMD> [ARGS...]`：跨仓执行外部进程（默认直接 `argv` 启动并剥离宿主 `GIT_*` 钩子变量） |
+| **原生 Git 透传** | 其余所有命令直通各仓原生 Git（支持 linked worktree）：裸 `status` 渲染零写锁单行看板（带 `-sb`/`-z` 保留原样）；`switch`/`checkout` 精确区分切分支与恢复文件；多仓 `log`/`diff`/`show` 共用单一统一分页器（按 `q` 立即停取回收）；交互式 `rebase -i`/`add -p` 自动释放看板按仓串行接管终端；单仓管道 `stdin` 与 `-z` 二进制流无损直传 |
+
+### 2. 跨仓按路径精确暂存与提交
+
+不同仓库修改了不同文件时，按原生 Git 四步法精准提交（未暂存的工作区脏改动完整保留在原地）：
 
 ```bash
-# 模式 A：零副作用预演（支持多步 --flow 虚拟推导，绝不写锁、绝不覆盖已有检查点）
-mogit --dry-run deploy --from feature/payment --to test
-mogit --dry-run deploy --flow prod
+mogit --repos core,order-svc diff --cached     # 1. 确认无无关旧暂存
+mogit --repos core add -- src/money.rs         # 2. 按仓暂存目标路径
+mogit --repos order-svc add -- src/pay.rs src/hook.rs
+mogit --repos core,order-svc diff --cached     # 3. 复核即将提交的差异
+mogit --repos core,order-svc commit -m "feat(pay): 对齐金额与支付回调"
+```
 
-# 模式 B：直接合并并按 push_tier 升序推送（终端交互下推前展示摘要待确认；前置 -y 可免确认直接推）
-mogit deploy --from feature/payment --to test
+### 3. 双轨合并、两步验证与冲突救援（`mogit deploy`）
+
+`mogit deploy` 对所有分支与路由采用统一确定性算法（零环境名特判）：
+
+```text
+mogit deploy (--from <SRC> --to <DST> | --flow <NAME>)
+  │
+  ├─ [1] Preflight : fetch --prune + compare_refs + merge-tree 只读预演
+  │   ├─ Blocked   ──► Exit 3 : 分叉 / 无关历史 / 需切树但工作区脏 (零变更)
+  │   └─ Conflict  ──► Exit 2 : 默认全仓零变更；传 --materialize-conflicts
+  │                             时仅冲突仓切入 MERGE_HEAD，解决后 --resume
+  │
+  ├─ [2] Dual-Track Merge
+  │   ├─ HEAD != target ──► merge-tree -> commit-tree -> CAS update-ref
+  │   │                     后台零检出对象库双父合并，不切分支、不动脏文件
+  │   └─ HEAD == target ──► 工作树合并，完成后按 restore 策略还原分支
+  │
+  └─ [3] Mode & Tiered Push
+      ├─ --dry-run    ──► 隔离 DryRunOdb 虚拟推导，零写锁、不改检查点
+      ├─ --local-only ──► 纯本地双轨合并完成即收口 (resumable = false)
+      ├─ --prepare    ──► 冻结候选仓与 new_target_oid，停在推前 (Exit 0)
+      │   ├─ Approved ──► deploy --resume : 重验无漂移后按层推送
+      │   └─ Aborted  ──► deploy --abort  : 仅撤回未推合并，绝不强推远端
+      └─ Direct       ──► 按 push_tier 升序分层推送 (低层失败阻断高层)
+```
+
+```bash
+# 零副作用预演（支持多步 --flow 虚拟推导，不加锁、不改 latest.json）
+mogit --dry-run deploy --from feat/payment --to test
+
+# 直接双轨合并并按依赖分层推送（终端下推前确认；前置 -y 免确认直推）
+mogit deploy --from feat/payment --to test
 mogit -y deploy --flow prod
 
-# 模式 C：纯本地双轨合并（合并并恢复工作树后立即结束，绝不推送远端）
-mogit deploy --from feature/payment --to test --local-only
+# 纯本地双轨合并（合并还原后立即收口，绝不推远端）
+mogit deploy --from feat/payment --to test --local-only
 
-# 模式 D：两步外部审核/测试门禁（合并后冻结候选仓库与目标 OID，停在推送前）
-mogit --json --repos core,service-order deploy --from feature/payment --to test --prepare
+# 两步外部审核门禁：冻结候选仓与 new_target_oid -> 隔离测试通过后续推
+mogit --repos core,order-svc deploy --from feat/payment --to uat --prepare
+mogit deploy --resume --run-id <run_id>   # 或 deploy --abort --run-id <id>
 ```
 
-#### 两步外部验证（`deploy --prepare` → 外部检查 → `deploy --resume`）要点
+#### 外科手术式单仓冲突展开与一键续跑
 
-1. **冻结候选集与目标提交**：`deploy --prepare` 完成双轨合并后，会在检查点中记录本次候选仓库、远端目标指纹与每仓合并后的 `new_target_oid`（缺源跳过的仓库即使目标分支上有无关本地草稿也**绝不会**混入候选集）。
-2. **针对 `new_target_oid` 执行验证**：由于后台零检出合并不会切换当前开发目录（工作树仍停在你的 `feature/*` 分支），外部跑单元测试、集成验证或代码审查时，应在临时 worktree 或隔离环境中检出各仓报告的 `new_target_oid` 进行验证。
-3. **批准推送或安全放弃**：
-   ```bash
-   # 验证通过：重新核对各仓目标分支仍指向已批准的 OID 且远端未发生偏移后，按层推送
-   mogit deploy --resume --run-id <run_id>
+预演发现冲突时（非交互模式默认零变更停住，显式传 `--materialize-conflicts` 才展开），**只有冲突仓库**（如 `pay-svc`）会切到目标分支进入标准 `MERGE_HEAD` 状态，其余无冲突仓库原封不动；解完冲突执行 `mogit --repos pay-svc add -- src/checkout.rs` 后，`mogit deploy --resume` 一键补完合并推送并自动切回原分支：
 
-   # 验证未通过：安全撤回本次未推送的本地合并
-   mogit deploy --abort --run-id <run_id>
-   ```
-   > **冲突不跨过审核停点**：若 `deploy --prepare --materialize-conflicts` 中途遇到合并冲突（退出码 `2`），解决冲突后第一次执行 `mogit deploy --resume` **只会推进到合并完成并停在待外部验证状态**（即使传了 `-y` 或 `--json` 也不会越过外部检查直接推送）；完成外部验证后再次执行 `mogit deploy --resume` 才会真正推送远端。
+<div align="center">
 
-### 4. 冲突物化、断点续跑与安全回滚（`deploy --resume` / `deploy --abort`）
+![mogit conflict rescue demo](docs/assets/conflict-rescue.svg)
 
-`deploy` 修改任何仓库前会先做全仓只读 `merge-tree` 预演：
+*3 仓发版仅 `pay-svc` 冲突 → 仅展开单仓 → 暂存后 `--resume` 一键续推并自动切回 `feat/pay`（[原始 asciinema 录像](docs/assets/conflict-rescue.cast)；暂停期间通用 Git 命令仍可自由执行）。*
 
-1. **发现预测冲突时**：
-   - 终端交互模式下会列出冲突仓库和冲突文件，询问是否展开到工作区；
-   - 非交互模式下默认**全仓零变更停住**（退出码 `2`），仅在显式传入 `--materialize-conflicts` 时展开冲突。
-2. **在 IDE 中解决冲突并续跑**：
-   - 展开后，**只有发生冲突的仓库**会切到目标分支并进入标准 `MERGE_HEAD` 状态（冲突仓本身工作区须干净），其余无冲突仓库保持原状；
-   - 在 IDE 中解决冲突并暂存（如 `mogit --repos <冲突仓> add -- <文件>`，此时通用 Git 命令不受暂停检查点阻断）；
-   - 回到终端续跑：
-     ```bash
-     mogit deploy --resume
-     ```
-   - `mogit` 会核验冲突标记已清理且双父提交合法，补完剩余合并与推送，并把临时切过分支的仓库切回原分支。
-3. **放弃并安全回滚**：
-   ```bash
-   mogit deploy --abort
-   ```
-   - 自动核对操作归属、中止本次在途 `merge` / `rebase`，将**未推送**的本地目标分支回滚到操作前提交并恢复原分支。
-   - **安全红线**：通过实时核验远端发布状态，对于**已推送到远端**的分支、远端不可达无法排除已发布的分支，或用户在暂停期间手工追加的提交，`deploy --abort` **绝不**执行静默 `reset --hard` 或 `push --force`，而是保留现场并明确提示。
-   - *（注：普通原生 `mogit merge` / `mogit rebase` 产生的冲突不创建发布检查点，请直接使用原生 `mogit --repos <仓> merge --continue` / `merge --abort` 处理。）*
+</div>
 
-### 5. 批量重命名分支与跨仓执行外部命令（`rename` / `exec`）
+> **两条硬核安全红线**：
+> 1. **冲突绝不越过 `--prepare` 审核停点**：若 `deploy --prepare --materialize-conflicts` 遇冲突暂停（退出码 `2`），解完冲突后的**第 1 次** `deploy --resume`（即使传了 `-y` 或 `--json`）也**只会完成合并并停在待外部验证点**（退出码 `0`，`resumable = true`）；外部在隔离 worktree 验证各仓 `new_target_oid` 通过后，执行**第 2 次** `deploy --resume` 才会重验无漂移并推送。
+> 2. **`deploy --abort` 绝不重置已推分支**：回滚前核对操作归属并实时 `ls-remote` 检查远端发布状态。对**已推送远端**、远端不可达无法排除已发布，或含用户手工追加提交的分支，**绝不静默 `reset --hard` 或 `push --force`**，一律保留现场并提示。（原生 `mogit merge` / `rebase` 冲突不写检查点，直接用 `mogit --repos <仓> merge --continue` / `--abort`。）
+
+### 4. 批量前缀改分支与跨仓外部命令（`rename` / `exec`）
 
 ```bash
-# 交互勾选多个本地分支，提取公共前缀并批量改名（受保护分支禁止改名；单分支改名可直接用 mogit branch -m）
+# 交互勾选分支按公共前缀改名；或非交互改名并先推新分支、再带租约删远端旧分支
 mogit rename
-
-# 命令行直接指定前缀改名，并同步推送新分支、带租约校验删除远端旧分支
 mogit rename \
   --branches feat/202612-order,feat/202612-pay \
   --from-prefix feat/202612- \
   --to-prefix release/v2.4- \
   --delete-remote
 
-# 在指定仓库执行任意外部命令（-- 之后为直接 argv，不经 shell 转义）
-mogit --repos core,service-order exec -- cargo check --quiet
-
-# 需要管道或 shell 语法时显式加 --shell，并可设单仓超时秒数
+# 跨仓执行外部命令（默认直接 argv；管道显式加 --shell，支持超时 -pgid 强杀）
+mogit --repos core,order-svc exec -- cargo check --quiet
 mogit exec --shell --timeout 60 -- "git tag --points-at HEAD"
 ```
 
 ---
 
-## 配置文件说明（`.mogit/config.toml`）
+## 配置
 
-`mogit` 从当前目录（或前置 `-C` 指定目录）向上查找 `.mogit/config.toml`（若命中已验证签名的历史 V0–V4 根目录 `config.toml`，非 `--dry-run` 调用会自动加锁将其迁移为 `.mogit/config.toml` 并清理旧文件），工作区根目录由配置文件位置自动推导，不存储硬编码绝对路径。
-
-### 配置对两类命令的作用边界
-
-为了确保普通 Git 命令拥有 100% 可预期的原生语义，`.mogit/config.toml` 中的策略严格区分作用范围：
-
-| 配置项 | 通用 Git 透传路径（`fetch` / `merge` / `push` 等） | `mogit` 自有命令（`deploy` / `rename` / `exec`） |
-| :--- | :--- | :--- |
-| `[[repos]]`、`[profiles]`、`tags`、`default_profile`、`policies.concurrency` | 控制选仓、稳定顺序与有界并发上限 | 多仓操作共用 |
-| `workspace.default_remote`、单仓 `remote`、`workspace.main`、`default_branch` | **不覆盖**各仓自身 Git 配置或用户传入的远端/引用 | 供 `deploy`、`rename` 按需解析目标远端与主干分支 |
-| `workspace.protected`、`depends_on`、`push_tier`、`policies.tier_delay_secs` | 选仓排序稳定，但普通 `mogit push` **不套用**分层屏障、层间等待或分支拦截 | 保护分支禁止改名（`rename`），控制分层推送顺序、等待与低层失败阻断（`deploy`） |
-| `missing_branch`、`dirty_worktree`、`merge_strategy`、`no_worktree_merge`、`no_tree_change`、`push_noop`、`rejected_push`、`merge_editor`、`restore`、`[flows]` | **不覆盖**原生 `git fetch`、`git switch`、`git merge` 或 `git push` 行为 | 驱动 `deploy` 预检、免检出双轨合并、拒推变基重试与工作树还原 |
-| `[state]`（`used_branches` / `last_source` / `last_target` / `last_profile`） | 只读查询与通用 Git 命令**绝不改写** | 仅在 V5 配置下完成自有交互操作后原子更新 |
-
-### 完整配置示例
+`mogit` 从当前目录（或 `-C` 目录）向上查找 `.mogit/config.toml`，工作区根目录由配置位置自动推导，不存硬编码绝对路径。核心拓扑只需几十行即可表达：
 
 ```toml
 version = 5
@@ -295,63 +223,75 @@ version = 5
 default_profile = "default"
 default_remote = "origin"
 main = "master"
-# 受保护分支：禁止被 mogit rename 改名
-protected = ["master", "prod", "test", "uat"]
-
-[policies]
-missing_branch = "skip"              # "skip" | "fail"（deploy 源分支缺失策略）
-dirty_worktree = "fail"              # "fail" | "stash"（仅 deploy 需要切工作树时生效）
-merge_strategy = "no_ff"             # "no_ff" | "ff" | "ff_only"
-no_worktree_merge = true             # true = HEAD != target 且无冲突时走后台零检出对象库合并
-no_tree_change = "warn_skip"         # "warn_skip" | "merge" | "fail"
-push_noop = "only_if_ahead"          # "only_if_ahead" | "always"
-rejected_push = "rebase_merges_once" # "rebase_merges_once" | "fail"（非 --prepare 的 deploy 拒推重试策略）
-merge_editor = "none"                # "none" | "interactive"
-restore = "original"                 # "original" | "source" | "none"（deploy 切换工作树后的分支还原策略）
-concurrency = 4                      # 多仓并发线程数上限
-tier_delay_secs = 0                  # deploy 分层推送相邻 tier 之间的等待秒数
+protected = ["master", "prod", "test", "uat"] # 禁止被 mogit rename 改名
 
 [[repos]]
 name = "core"
-path = "core"                        # 相对工作区根目录的路径；单仓工作区可填 "."
+path = "core"
 tags = ["default", "backend"]
-push_tier = 0                        # 数字越小越先推送
+push_tier = 0                                 # 数字越小越先推送
 
 [[repos]]
-name = "service-order"
-path = "service-order"
+name = "auth-svc"
+path = "auth-svc"
 tags = ["default", "backend"]
-depends_on = ["core"]                # 自动推导有效 push_tier >= max(依赖仓 tier) + 1
-# default_branch = "main"            # 可选：覆盖该仓默认主干分支（供 deploy 等使用）
-# remote = "origin"                  # 可选：覆盖该仓远端名（供 deploy / rename 使用）
+depends_on = ["core"]                         # 自动推导 tier >= 1
+
+[[repos]]
+name = "order-svc"
+path = "order-svc"
+tags = ["default", "backend"]
+depends_on = ["core", "auth-svc"]             # 自动推导 tier >= 2
 
 [profiles.default]
 include_tags = ["default"]
-# 也支持 exclude_tags / include_repos / exclude_repos
 
-# 预设发布路由（纯数据配置，供 mogit deploy --flow <name> 调用，支持单步或多步串联）
 [flows.prod]
-steps = [
-  { from = "master", to = "prod" },
-]
+steps = [{ from = "master", to = "prod" }]    # mogit deploy --flow prod
+```
 
-[flows.promote-all]
-steps = [
-  { from = "uat", to = "master" },
-  { from = "master", to = "prod" },
-]
+<details>
+<summary><strong>展开查看：完整 [policies] 默认值、配置作用边界表与 .gitignore 建议</strong></summary>
 
-# 交互历史记忆（由 mogit 自有交互操作自动更新，最多保留 30 条 MRU 分支）
+### 1. `[policies]` 与 `[state]` 完整字段默认值
+
+```toml
+[policies]
+missing_branch = "skip"              # "skip" | "fail" (源分支缺失策略)
+dirty_worktree = "fail"              # "fail" | "stash" (需切工作树时生效)
+merge_strategy = "no_ff"             # "no_ff" | "ff" | "ff_only"
+no_worktree_merge = true             # HEAD != target 无冲突走后台零检出合并
+no_tree_change = "warn_skip"         # "warn_skip" | "merge" | "fail"
+push_noop = "only_if_ahead"          # "only_if_ahead" | "always"
+rejected_push = "rebase_merges_once" # "rebase_merges_once" | "fail"
+merge_editor = "none"                # "none" | "interactive"
+restore = "original"                 # "original" | "source" | "none"
+concurrency = 4                      # 多仓有界并发线程上限
+tier_delay_secs = 0                  # deploy 相邻 push_tier 等待秒数
+
 [state]
-used_branches = ["feature/payment"]
-last_source = "feature/payment"
+# 由自有交互操作自动维护（最多 30 条 MRU 分支）；通用 Git 命令绝不改写
+used_branches = ["feat/payment"]
+last_source = "feat/payment"
 last_target = "test"
 last_profile = "default"
 ```
 
-### `.mogit/` 目录结构与 `.gitignore` 建议
+*（单仓 `[[repos]]` 还支持可选 `default_branch = "main"`、`remote = "origin"` 覆盖；`[profiles.<name>]` 支持 `include_tags` / `exclude_tags` / `include_repos` / `exclude_repos`；`[flows.<name>].steps` 支持多步串联。）*
 
-通用 Git 透传命令与只读命令绝不会创建或污染 `.mogit/` 运行态文件。若你的工作区根目录本身也是一个 Git 仓库，建议在根目录 `.gitignore` 中忽略 `deploy` / `rename` 运行期状态文件：
+### 2. 配置对“通用 Git 透传”与“自有命令”的作用边界
+
+| 配置项 | 通用 Git 透传路径（`fetch` / `merge` / `push` 等） | `mogit` 自有命令（`deploy` / `rename` / `exec`） |
+| :--- | :--- | :--- |
+| `[[repos]]`、`[profiles]`、`tags`、`default_profile`、`concurrency` | 控制选仓、稳定顺序与有界并发上限 | 多仓操作共用 |
+| `default_remote`、单仓 `remote`、`workspace.main`、`default_branch` | **不覆盖**各仓自身 Git 配置或用户传入的远端/引用 | 供 `deploy`、`rename` 解析目标远端与主干分支 |
+| `protected`、`depends_on`、`push_tier`、`tier_delay_secs` | 普通 `mogit push` **不套用**分层屏障、层间等待或分支拦截 | 保护分支禁改名（`rename`）；控制分层推送顺序与低层阻断（`deploy`） |
+| `[policies]` 合并推送策略与 `[flows]` | **不干预**原生 `git fetch`、`switch`、`merge`、`push` | 驱动 `deploy` 预检、双轨合并、拒推变基重试与工作树还原 |
+| `[state]` 交互记忆 | **绝不改写** | 仅在 V5 配置下完成自有交互操作后原子更新 |
+
+### 3. 工作区根仓库 `.gitignore` 建议
+
+通用 Git 透传与只读命令绝不会创建 `.mogit/` 运行态文件；若工作区根目录本身也是 Git 仓库，建议忽略运行态文件（保留 `.mogit/config.toml`）：
 
 ```gitignore
 .mogit/lock
@@ -362,34 +302,153 @@ last_profile = "default"
 .mogit/*.tmp.*
 ```
 
+</details>
+
 ---
 
-## AI Agent 接入与配套 Skill
+## AI Agent
 
-`mogit` 原生面向 AI Agent（Claude Code、Codex、Antigravity、Cursor 等）设计了纯非交互 JSON / NDJSON 协议：
+`mogit` 原生为 Claude Code、Codex、Antigravity、Cursor 等 AI Agent 提供**零交互阻塞、零 ANSI 污染**的纯 CLI 协议：
 
-- **前置开启机器模式**：传入 `mogit -C <ws> --json <命令> ...` 时，`stdout` 保证只输出无 ANSI 转义符的 `schema_version = 1` JSON 信封（即便前置选项或自有命令参数写错，也会返回合法的 JSON 错误信封）。
-- **两层退出码契约**：
-  - **通用 Git 透传与 `exec`**：所有选中仓库退出 `0` 则整体返回 `0`；任一仓库返回非零则整体返回 `1`（各仓原始 Git 退出码、`stdout`、`stderr` 完整保留在 `repos[*].raw_outputs` 中，例如 `diff --exit-code` 的 `1`）；前缀/安全护栏参数错误返回 `4`；活动写锁占用返回 `5`；信号中断返回 `130`。
-  - **`mogit` 自有工作流（`deploy` / `setup` / `rename`）**：`0` 成功、预演完成或 `--prepare` 冻结就绪 / `1` 执行错误 / `2` `deploy` 冲突暂停待介入 / `3` 前置条件或策略阻断（零变更，或 `--prepare` 批准失效） / `4` 参数缺失或非法 / `5` 写锁占用或存在待收口 `deploy` 检查点 / `130` 信号中断。
+- **确定性机器模式**：前置 `--json`、`--jsonl` 或 `--non-interactive`（及非 TTY / `CI` 环境）自动注入 `GIT_TERMINAL_PROMPT=0`、`GIT_PAGER=cat`、`GIT_EDITOR=false`——缺必填参数或需拉起编辑器的命令立即明确报错，绝不挂起或静默空提交；前置参数报错亦返回合法 JSON 错误信封。
+- **一行命令挂载内置 Skill**（[skills/mogit/SKILL.md](skills/mogit/SKILL.md)，含前缀纪律、四步精确提交、`deploy --prepare` 两步验证与五级授权红线）：
+  ```bash
+  mkdir -p ~/.agents/skills && ln -s "$(pwd)/skills/mogit" ~/.agents/skills/mogit
+  ```
 
-仓库内置了完整的 AI Agent Skill 包（[skills/mogit/SKILL.md](skills/mogit/SKILL.md)），涵盖严格前缀路由、按仓精确暂存提交纪律、`deploy --prepare` 两步验证发版、冲突物化恢复、权限分级红线及完整参考手册。可软链或复制到你的全局或项目级 Skill 目录：
+### 双层退出码契约
 
-```bash
-# 示例：软链到个人全局 ~/.agents/skills 目录，供所有多仓项目共享
-mkdir -p ~/.agents/skills
-ln -s "$(pwd)/skills/mogit" ~/.agents/skills/mogit
+| 退出码 | `mogit` 自有命令（`deploy` / `setup` / `rename`） | 通用 Git 透传与 `exec` |
+| :---: | :--- | :--- |
+| `0` | 成功、`--dry-run` 无阻断预演完成，或 `deploy --prepare` 候选已冻结 | 所有选中仓库退出码均为 `0` |
+| `1` | 执行期错误（Git / 网络 / 鉴权 / 超时 / 配置损坏） | 至少一仓非零（各仓真实退出码与输出在 `repos[*].raw_outputs`） |
+| `2` | `deploy` 冲突暂停待介入（预测冲突或已物化冲突） | *（不作为顶层码；原生 Git 返回 2 时顶层为 `1`）* |
+| `3` | 前置条件或策略零变更阻断（分叉、脏树、`protected` 分支、`--prepare` 漂移失效） | *（不返回）* |
+| `4` | 前置参数或自有命令参数错误、缺少非交互必填项 | 前置/选仓错误、前置 `--dry-run` 被拒、多仓 `stdin` 或 `init`/`clone`/`config --global` 拦截 |
+| `5` | `.mogit/lock` 被占用，或存在 `resumable = true` 的待收口 `deploy` 检查点 | 仅在 `.mogit/lock` 正被另一运行中写进程持有时返回（暂停检查点不阻断通用 Git 命令） |
+| `130` | 收到 `SIGINT` / `SIGTERM` 中断 | 收到 `SIGINT` / `SIGTERM` 中断 |
+
+<details>
+<summary><strong>展开查看：JSON Envelope v1（schema_version = 1）真实输出示例</strong></summary>
+
+`mogit --json --repos core deploy --from feat/payment --to uat --prepare --no-fetch`（`--jsonl` 则按行流式输出 `repo_finished` / `warning` / `run_finished`）：
+
+```json
+{
+  "schema_version": 1,
+  "command": "deploy",
+  "run_id": "20261217-081220-20f7",
+  "status": "succeeded",
+  "exit_code": 0,
+  "workspace": {
+    "root": "/path/to/pay-platform",
+    "config_source": ".mogit/config.toml",
+    "profile": "default",
+    "repos": [
+      "core"
+    ],
+    "push_hint_repos": []
+  },
+  "summary": {
+    "total": 1,
+    "succeeded": 1,
+    "skipped": 0,
+    "conflicted": 0,
+    "failed": 0
+  },
+  "repos": [
+    {
+      "name": "core",
+      "path": "/path/to/pay-platform/core",
+      "included": true,
+      "push_tier": 0,
+      "before": {
+        "branch": "feat/payment",
+        "oid": "528617fbd2a6d3de4f33e3f9b38f33d548698755",
+        "dirty": true,
+        "detached": false,
+        "upstream": "origin/feat/payment",
+        "ahead": 0,
+        "behind": 0,
+        "in_progress": null,
+        "dirty_files": [
+          "src/wip_fx.rs"
+        ]
+      },
+      "after": {
+        "branch": "feat/payment",
+        "oid": "528617fbd2a6d3de4f33e3f9b38f33d548698755",
+        "dirty": true,
+        "detached": false,
+        "upstream": "origin/feat/payment",
+        "ahead": 0,
+        "behind": 0,
+        "in_progress": null,
+        "dirty_files": [
+          "src/wip_fx.rs"
+        ]
+      },
+      "merge_mode": "no_worktree",
+      "action": "merged",
+      "push_status": "not_requested",
+      "prev_target_oid": "5bd8865c8b1e19fb6e930675e8709c3ae9495c5d",
+      "new_target_oid": "8a7568d96a24137945a934a5017b396768dac90a",
+      "merge_parents_count": 2,
+      "diff_stat": {
+        "files": 1,
+        "insertions": 2,
+        "deletions": 0
+      },
+      "changed_files": [
+        "src/money.rs"
+      ],
+      "conflict_files": [],
+      "compare": {
+        "target_ref": "uat",
+        "relation": {
+          "kind": "fast_forwardable",
+          "ahead": 1
+        },
+        "preview": {
+          "kind": "clean",
+          "tree_oid": "9cc35e8173ea19dc59919ba528ecaa5ee3a4bafd"
+        }
+      },
+      "detail": "merged `feat/payment` into `uat`",
+      "issues": [],
+      "raw_outputs": []
+    }
+  ],
+  "issues": [],
+  "checkpoint": {
+    "path": ".mogit/runs/20261217-081220-20f7.json",
+    "resumable": true
+  }
+}
 ```
 
+</details>
+
 ---
 
-## 更多文档
+## 架构与文档
 
-- AI Agent 调用规范与参考手册：[skills/mogit/SKILL.md](skills/mogit/SKILL.md)
+`mogit` 采用严格分层的工作区架构（轻量有界线程池 `std::thread::scope`，零 `tokio`；所有库 crate 仅使用 `thiserror`，POSIX 信号与进程组 FFI 严格收敛于 `mogit-git` 单一边界）：
+
+```text
+mogit (root bin)
+  └──► mogit-cli     : 左向右前缀路由 / 4 个自有命令 CLI / JSON Envelope v1
+         ├──► mogit-tui  : 主屏双区看板 (1 仓 1 行) / 选择器 / 统一分页器
+         └──► mogit-core : V5 配置与自动迁移 / 透传适配 / deploy 发布引擎
+                └──► mogit-git : Git 进程组信号隔离 / 零检出 ODB 底层原语
+```
+
+- 人类使用与配置完整指南：[docs/guide.md](docs/guide.md)
+- AI Agent 调用规范与主手册：[skills/mogit/SKILL.md](skills/mogit/SKILL.md)（参考手册：[CLI 与透传护栏](skills/mogit/references/cli-reference.md) · [JSON 协议](skills/mogit/references/json-protocol.md) · [配置与拓扑](skills/mogit/references/config-and-topology.md)）
 - 现行技术架构与分层契约规格：[docs/spec/architecture.md](docs/spec/architecture.md)
 - 多仓 Git 参数透传设计与差分验收矩阵：[docs/spec/git-passthrough.md](docs/spec/git-passthrough.md)
-- 仓库协作与开发红线：[AGENTS.md](AGENTS.md)
-- V5 重构历史归档记录：[docs/archive/](docs/archive/README.md)
+- 仓库协作与工程红线规范：[AGENTS.md](AGENTS.md)
+- V5 架构重构历史归档：[docs/archive/README.md](docs/archive/README.md)
 
 ---
 

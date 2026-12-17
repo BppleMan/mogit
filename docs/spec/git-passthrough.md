@@ -2,7 +2,7 @@
 
 > 设计依据与差分验收规范 · 2026-12 · 已落地
 >
-> [使用指南](../../README.md)与[技术架构规格](architecture.md)定义当前现行契约。本文记录“默认透传、按需适配”架构的设计依据、旧入口迁移对照与真实 Git 差分验收矩阵（对应测试套件见 [git_passthrough_differential.rs](../../tests/git_passthrough_differential.rs)）。
+> [使用指南](../guide.md)与[技术架构规格](architecture.md)定义当前现行契约。本文记录“默认透传、按需适配”架构的设计依据、旧入口迁移对照与真实 Git 差分验收矩阵（对应测试套件见 [git_passthrough_differential.rs](../../tests/git_passthrough_differential.rs)）。
 
 **默认透传，按需适配。** 熟悉 Git 的用户把命令开头的 `git` 换成 `mogit`，加上选仓条件，就能在多个仓库执行原本的操作。需要免检出合并、跨仓确认、分层推送或断点恢复时，显式使用 `deploy`。
 

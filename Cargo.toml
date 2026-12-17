@@ -54,6 +54,7 @@ exclude = [
     ".idea/**",
     "config.toml",
     "docs/archive/**",
+    "docs/assets/**",
 ]
 
 [[bin]]

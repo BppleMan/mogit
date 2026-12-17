@@ -3,7 +3,7 @@
 本目录存放 `mogit` V5 重构期间的过程性与演进说明文档，仅供追溯历史决策使用，**不再作为日常使用或当前契约参考**。
 
 当前现行文档请查阅：
-- 人类使用指南与配置速查：[README.md](../../README.md)
+- 人类使用指南与配置速查：[docs/guide.md](../guide.md)
 - AI Agent 完整调用 Skill：[skills/mogit/SKILL.md](../../skills/mogit/SKILL.md)
 - 现行技术架构规格：[docs/spec/architecture.md](../spec/architecture.md)
 - 仓库开发规范：[AGENTS.md](../../AGENTS.md)

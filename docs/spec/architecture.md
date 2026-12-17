@@ -14,11 +14,13 @@ Rust edition `2024`, Cargo `resolver = "3"`.
 mogit/
 ├── Cargo.toml                   # Workspace root + thin `mogit` binary package (`cargo install --path .`)
 ├── src/main.rs                  # Thin entrypoint delegating directly to `mogit_cli::run()`
-├── README.md                    # Human-oriented usage & configuration guide
+├── README.md                    # Project landing page & quick start
 ├── AGENTS.md                    # Repository engineering conventions & hard red lines
 ├── skills/
 │   └── mogit/                   # Official AI Agent Skill (`SKILL.md` + `references/`)
 ├── docs/
+│   ├── guide.md                 # Human-oriented usage & configuration guide
+│   ├── assets/                  # README banner & recorded terminal demo
 │   ├── spec/
 │   │   ├── architecture.md      # This file: normative current technical architecture
 │   │   └── git-passthrough.md   # Passthrough design rationale & differential test matrix

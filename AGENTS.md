@@ -17,7 +17,7 @@
 
 ## 协作与交付规范
 
-1. **先对齐架构与契约**：修改源码前先对齐 `docs/spec/architecture.md`，改动需同步维护 `README.md` 与 `skills/mogit/` 中的对应说明，不夹带无关重构。
+1. **先对齐架构与契约**：修改源码前先对齐 `docs/spec/architecture.md`，改动需同步维护 `README.md`、`docs/guide.md` 与 `skills/mogit/` 中的对应说明，不夹带无关重构。
 2. **改动后必跑验收门禁**：
    ```bash
    cargo fmt --all -- --check
@@ -29,7 +29,8 @@
 
 ## 文档索引
 
-- 人类使用与配置指南：`README.md`
+- 项目门面与快速上手：`README.md`（演示素材在 `docs/assets/`）
+- 人类使用与配置完整指南：`docs/guide.md`
 - AI Agent 完整调用 Skill：`skills/mogit/SKILL.md`（及 `skills/mogit/references/`）
 - 现行技术架构规格（API / 配置 / 双轨合并 / CLI 与终端输出协议）：`docs/spec/architecture.md`
 - V5 重构历史归档（里程碑、演进记录与工程日志）：`docs/archive/`
