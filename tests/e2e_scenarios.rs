@@ -1990,11 +1990,9 @@ fn round2_finding_2_sigint_aborts_parent_shell_loop_before_next_deploy_step() {
     }
 
     // Send SIGINT to bash + mogit process group (simulating terminal Ctrl-C).
-    let kill_status = Command::new("kill")
-        .args(["-INT", &format!("-{pgid}")])
-        .status()
-        .expect("send SIGINT to pgrp");
-    assert!(kill_status.success());
+    // Pass a negative process group ID directly to the OS. External kill implementations
+    // disagree on whether a negative argument is a signal option or a process group.
+    mogit_git::signal_process_group(pgid as i32, mogit_git::SIGINT);
 
     let _output = sh_child.wait_with_output().expect("wait bash");
     // Because mogit re-raises SIGINT via WCE, bash MUST abort the `for` loop and NEVER push `prod`!
