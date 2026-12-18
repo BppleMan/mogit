@@ -1,0 +1,4 @@
+interface:
+  display_name: "mogit"
+  short_description: "多仓 Git 操作、零检出合并、分层推送与发布检查点恢复"
+  default_prompt: "用 $mogit 查看当前工作区的仓库状态和待恢复的发布，先做只读检查。"

@@ -1047,6 +1047,12 @@ pub(crate) fn refresh_non_prepare_push_candidates<R: GitRunner + ?Sized>(
             continue;
         }
 
+        if repo_cp.noop_push {
+            let msg = format!("refusing to push changed target `{repo_target}` as a no-op");
+            mark_push_failed(repo_cp, IssueCode::TargetDivergedFromRemote, msg);
+            continue;
+        }
+
         let valid_update = if is_legacy_push {
             true
         } else {

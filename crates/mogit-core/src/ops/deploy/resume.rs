@@ -502,7 +502,7 @@ fn reset_transient_failures_for_retry(
         }
         if repo_cp.state == RepoCheckpointState::Skipped
             && repo_cp.skip_reason == Some(IssueCode::AlreadyMerged)
-            && repo_cp.ahead_of_remote
+            && (repo_cp.ahead_of_remote || repo_cp.noop_push)
             && repo_cp.push_status == PushStatus::Failed
         {
             repo_cp.push_status = PushStatus::NotRequested;
@@ -530,7 +530,7 @@ fn reset_transient_failures_for_retry(
             RepoExecutionStage::NotStarted => {
                 if repo_cp.push_status == PushStatus::Failed
                     && repo_cp.skip_reason == Some(IssueCode::AlreadyMerged)
-                    && repo_cp.ahead_of_remote
+                    && (repo_cp.ahead_of_remote || repo_cp.noop_push)
                 {
                     repo_cp.state = RepoCheckpointState::Skipped;
                     repo_cp.push_status = PushStatus::NotRequested;

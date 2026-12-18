@@ -1,12 +1,18 @@
 ---
 name: mogit
 description: >-
-  通过 mogit 纯非交互 JSON/NDJSON CLI 在多仓库 Git 工作区执行全量原生 Git 命令透传（status、fetch、switch、add、commit、diff、log、merge、push、rebase、config 与仓库别名）以及跨仓编排自有工作流（deploy 免检出双轨合并 / --local-only / --prepare 两步外部验证 / 分层推送 / --resume / --abort、setup、rename、exec）。当工作区存在 .mogit/config.toml 或根目录历史 config.toml（打开时自动迁移），或用户要求跨多个子仓库执行 Git 操作与多仓发版编排时使用。
+  在配置了 mogit 的工作区通过非交互 JSON CLI 检查多仓 Git 状态、精确提交、同步分支、编排 deploy 分层推送及恢复发布检查点。用于跨仓 Git 操作、预演和发版，项目的仓库范围与环境规则由对应部署流程指定。
+license: Apache-2.0
+metadata:
+  version: "0.1.0"
+  author: BppleMan
 ---
 
 # `mogit` 多仓库 Git 编排 Skill
 
 `mogit` 遵循**“默认透传，按需适配”**：除 `deploy`、`setup`、`rename`、`exec` 4 个自有命令外，其余所有命令均以原始 `argv` 直接在选中仓库执行原生 Git。优先用一条前置 `--json` 的 `mogit` 命令批量获取所有目标仓库的结构化事实，不要手写 `for repo in */` 循环脚本盲目切分支或拼凑输出。
+
+先核对 `mogit --version` 和工作区根目录，确认所选仓库与用户请求一致。若缺少程序，按发行版使用 `cargo install --locked --version 0.1.0 mogit`。历史根配置在首次常规调用时会自动迁移，纯预演使用前置 `--dry-run deploy`。
 
 ## Agent 调用硬规则
 
@@ -98,6 +104,8 @@ mogit -C <ws> --repos core,service-order --json commit -m "feat(order): 同步�
 # Step 1: 执行免检出双轨合并并冻结本次待推候选与目标提交 OID（不推送远端）
 mogit -C <ws> --repos core,service-order --json deploy --from feature/x --to test --prepare
 
+# 先检查 exit_code、逐仓 issues 和 checkpoint.resumable。没有候选时不会暂停，禁止盲目 resume。
+# push_noop = "always" 也会冻结已同步的目标，不会纳入缺源仓。普通 push 不执行分层延迟。
 # Step 2: 从返回 JSON 记录 run_id 与各候选仓的 new_target_oid / changed_files。
 # 注意：免检出合并后当前工作目录仍在原功能分支（HEAD != test）！
 # 外部编译/测试必须在各仓对应的 new_target_oid（如隔离 worktree）上执行验证。

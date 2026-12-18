@@ -10026,3 +10026,98 @@ fn bug_c_direct_auto_confirm_and_interactive_yes_unify_missing_remote_handling()
         );
     }
 }
+
+#[test]
+fn always_pushes_only_synchronized_eligible_targets_and_pins_approval() {
+    let ws = MockWorkspace::builder()
+        .with_repos(["base", "missing"])
+        .build()
+        .unwrap();
+    let config = ws
+        .write_default_config_v5("master", &["master", "test"])
+        .unwrap();
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(&config, original.replace("only_if_ahead", "always")).unwrap();
+    for name in ["base", "missing"] {
+        setup_branch_pair(&ws, name, "test");
+    }
+    let base = ws.repo("base").unwrap();
+    base.checkout_new_branch("feature/x").unwrap();
+    let deploy = |mode| {
+        run_deploy(
+            ws.root(),
+            &DeployOptions {
+                from: Some("feature/x".into()),
+                to: Some("test".into()),
+                mode,
+                ..Default::default()
+            },
+            &ProcessGitRunner,
+            &NoopEventSink,
+            &NonInteractiveProvider,
+        )
+        .unwrap()
+    };
+    let resume = |id| {
+        run_resume(
+            ws.root(),
+            &ResumeOptions {
+                run_id: Some(id),
+                non_interactive: true,
+                ..Default::default()
+            },
+            &ProcessGitRunner,
+            &NoopEventSink,
+            &NonInteractiveProvider,
+        )
+        .unwrap()
+    };
+    let preview = deploy(DeployExecutionMode::DryRun);
+    assert_eq!(preview.repos[0].action, RepoAction::Planned);
+    assert_eq!(preview.repos[1].action, RepoAction::Skipped);
+    let local = deploy(DeployExecutionMode::LocalOnly);
+    assert_eq!(local.exit_code, 0);
+    assert!(!local.checkpoint.unwrap().resumable);
+    let assert_push = |report: mogit_core::ExecutionReport| {
+        assert_eq!(report.exit_code, 0, "{report:?}");
+        let r = &report.repos[0];
+        assert_eq!(r.push_status, PushStatus::Pushed);
+        assert!(
+            r.raw_outputs
+                .iter()
+                .any(|out| out.label == "push" && out.exit_code == Some(0))
+        );
+        assert!(r.prev_target_oid.is_some());
+        assert_eq!(r.prev_target_oid, r.new_target_oid);
+        assert_eq!(report.repos[1].action, RepoAction::Skipped);
+        assert!(
+            !report.repos[1]
+                .raw_outputs
+                .iter()
+                .any(|out| out.label == "push")
+        );
+    };
+    assert_push(deploy(DeployExecutionMode::Direct {
+        auto_confirm_push: true,
+    }));
+    let prepared = deploy(DeployExecutionMode::Prepare);
+    assert!(prepared.checkpoint.unwrap().resumable);
+    assert_eq!(
+        prepared.repos[0].prev_target_oid,
+        prepared.repos[0].new_target_oid
+    );
+    assert_push(resume(prepared.run_id));
+
+    let prepared = deploy(DeployExecutionMode::Prepare);
+    base.checkout("test").unwrap();
+    base.commit_file("draft", "draft", "not approved").unwrap();
+    base.checkout("feature/x").unwrap();
+    let blocked = resume(prepared.run_id);
+    assert_eq!(blocked.exit_code, 3, "{blocked:?}");
+    assert!(
+        !blocked.repos[0]
+            .raw_outputs
+            .iter()
+            .any(|out| out.label == "push")
+    );
+}

@@ -1,7 +1,7 @@
 use crate::concurrency::parallel_map;
 use crate::config::{
     DirtyWorktreePolicy, FlowStep, LoadedConfig, MergeStrategy, MissingBranchPolicy,
-    NoTreeChangePolicy, PoliciesConfig, RestorePolicy,
+    NoTreeChangePolicy, PoliciesConfig, PushNoopPolicy, RestorePolicy,
 };
 use crate::ops::deploy::DeployOptions;
 use crate::ops::deploy::finalize::{
@@ -35,6 +35,7 @@ pub(crate) struct PlannedRepo {
     pub before: Option<RepoSnap>,
     pub remote: String,
     pub has_remote: bool,
+    pub noop_push: bool,
     pub source_ref: Option<String>,
     pub source_oid: Option<Oid>,
     pub ahead_of_remote: bool,
@@ -59,6 +60,7 @@ impl PlannedRepo {
             before,
             remote,
             has_remote: false,
+            noop_push: false,
             source_ref: None,
             source_oid: None,
             ahead_of_remote: false,
@@ -84,6 +86,7 @@ pub(crate) struct PlanRepoParams<'a> {
     pub merge_strategy: MergeStrategy,
     pub no_worktree_merge: bool,
     pub no_tree_change: NoTreeChangePolicy,
+    pub push_noop: PushNoopPolicy,
 }
 
 impl<'a> PlanRepoParams<'a> {
@@ -105,6 +108,7 @@ impl<'a> PlanRepoParams<'a> {
             merge_strategy: policies.merge_strategy,
             no_worktree_merge: policies.no_worktree_merge,
             no_tree_change: policies.no_tree_change,
+            push_noop: policies.push_noop,
         }
     }
 }
@@ -295,6 +299,7 @@ pub(crate) fn plan_single_repo<R: GitRunner + ?Sized>(
             before: Some(before_snap.clone()),
             remote: repo.remote.clone(),
             has_remote,
+            noop_push: false,
             source_ref: None,
             source_oid: None,
             ahead_of_remote: target_res.ahead_of_remote,
@@ -630,6 +635,16 @@ fn preview_graph_and_merge_tree<R: GitRunner>(
         before: Some(before_snap.clone()),
         remote: repo.remote.clone(),
         has_remote,
+        noop_push: params.push_noop == PushNoopPolicy::Always
+            && has_remote
+            && !target_res.ahead_of_remote
+            && matches!(
+                plan,
+                PlanAction::Skip {
+                    reason: IssueCode::AlreadyMerged,
+                    ..
+                }
+            ),
         source_ref: Some(source_ref.clone()),
         source_oid: Some(source_oid.clone()),
         ahead_of_remote: target_res.ahead_of_remote,

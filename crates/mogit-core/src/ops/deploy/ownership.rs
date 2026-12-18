@@ -465,10 +465,10 @@ pub(crate) fn verify_pre_push_merge_invariants<R: GitRunner + ?Sized>(
         {
             continue;
         }
-        let is_ahead_skip = repo_cp.state == RepoCheckpointState::Skipped
+        let is_pushable_skip = repo_cp.state == RepoCheckpointState::Skipped
             && repo_cp.skip_reason == Some(IssueCode::AlreadyMerged)
-            && repo_cp.ahead_of_remote;
-        if repo_cp.state != RepoCheckpointState::Merged && !is_ahead_skip {
+            && (repo_cp.ahead_of_remote || repo_cp.noop_push);
+        if repo_cp.state != RepoCheckpointState::Merged && !is_pushable_skip {
             continue;
         }
         let git_repo = match GitRepo::open(&repo_cp.path, runner) {
@@ -502,7 +502,7 @@ pub(crate) fn verify_pre_push_merge_invariants<R: GitRunner + ?Sized>(
             continue;
         }
 
-        if is_ahead_skip {
+        if is_pushable_skip {
             verify_source_containment(&git_repo, repo_cp, &repo_target, &target_ref, true);
             continue;
         }

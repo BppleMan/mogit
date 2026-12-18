@@ -12,7 +12,8 @@ documentation = "https://docs.rs/mogit-core"
 readme = "../../README.md"
 keywords.workspace = true
 categories = ["development-tools"]
-exclude = [".claude/**"]
+# Integration tests use the workspace-only mock-repo fixture.
+exclude = [".claude/**", "tests/**"]
 
 [dependencies]
 mogit-git = { workspace = true, features = ["serde"] }

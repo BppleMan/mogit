@@ -142,6 +142,9 @@ pub struct RepoCheckpoint {
     pub source_oid: Option<Oid>,
     #[serde(default)]
     pub ahead_of_remote: bool,
+    /// An explicit push of an already synchronized target. Never widen older checkpoints.
+    #[serde(default)]
+    pub noop_push: bool,
     #[serde(default)]
     pub remote_target_oid: Option<Oid>,
     #[serde(default)]
@@ -209,13 +212,13 @@ impl RepoCheckpoint {
     }
 
     /// Returns `true` if this repository belongs to the release run's push candidate set
-    /// (`Merged`, or `Skipped(AlreadyMerged)` strictly ahead of remote) and was not declined.
+    /// (`Merged`, or `Skipped(AlreadyMerged)` ahead of remote or explicitly included by policy) and was not declined.
     pub fn is_release_push_candidate(&self) -> bool {
         !self.push_declined
             && (self.state == RepoCheckpointState::Merged
                 || (self.state == RepoCheckpointState::Skipped
                     && self.skip_reason == Some(IssueCode::AlreadyMerged)
-                    && self.ahead_of_remote))
+                    && (self.ahead_of_remote || self.noop_push)))
     }
 
     /// Returns `true` if this repository still requires pushing when `push_intent` is active.
@@ -617,6 +620,7 @@ mod tests {
                 source_ref: Some("refs/heads/master".to_string()),
                 source_oid: Some(oid("1111111111111111111111111111111111111111")),
                 ahead_of_remote: false,
+                noop_push: false,
                 remote_target_oid: None,
                 ahead_commits: 0,
                 initial_branch: Some("feature/x".to_string()),

@@ -351,6 +351,8 @@ pub(crate) fn build_repo_checkpoint(
         }
     ) && p.ahead_of_remote;
 
+    let noop_push = p.noop_push && will_push_in_deploy;
+    let pin_target = is_ahead_skip || noop_push;
     let original_conflict_files = conflict_files.clone();
     RepoCheckpoint {
         name: repo.config.name.clone(),
@@ -362,14 +364,15 @@ pub(crate) fn build_repo_checkpoint(
         source_ref: p.source_ref.clone(),
         source_oid: p.source_oid.clone(),
         ahead_of_remote: p.ahead_of_remote,
+        noop_push,
         remote_target_oid: p.remote_target_oid.clone(),
         ahead_commits: p.ahead_commits,
         initial_branch,
         initial_oid,
         initial_dirty,
         prev_target_oid: p.prev_target_oid.clone(),
-        new_target_oid: is_ahead_skip.then(|| p.prev_target_oid.clone()).flatten(),
-        validated_push_oid: is_ahead_skip.then(|| p.prev_target_oid.clone()).flatten(),
+        new_target_oid: pin_target.then(|| p.prev_target_oid.clone()).flatten(),
+        validated_push_oid: pin_target.then(|| p.prev_target_oid.clone()).flatten(),
         push_target_id: None,
         push_candidate: false,
         prepared_remote: PreparedRemoteState::Unknown,
@@ -381,7 +384,11 @@ pub(crate) fn build_repo_checkpoint(
         state,
         execution_stage: RepoExecutionStage::NotStarted,
         switched_worktree: false,
-        push_status,
+        push_status: if noop_push {
+            PushStatus::NotRequested
+        } else {
+            push_status
+        },
         rebased_on_push_retry: false,
         paused_in_rebase: false,
         rebase_onto_oid: None,
@@ -524,7 +531,13 @@ pub(crate) fn report_from_plan(
             );
         }
         PlanAction::Skip { reason, issue } => {
-            if dry_run
+            if dry_run && will_push_in_deploy && p.noop_push {
+                r.action = RepoAction::Planned;
+                r.push_status = PushStatus::NotRequested;
+                r.new_target_oid = p.prev_target_oid.map(|o| o.to_string());
+                r.detail = Some(format!("would push unchanged `{target}`"));
+                r.display_meta.board_hint = Some(RepoBoardHint::PlannedPush);
+            } else if dry_run
                 && will_push_in_deploy
                 && reason == IssueCode::AlreadyMerged
                 && p.ahead_of_remote
@@ -649,7 +662,7 @@ pub(crate) fn snapshot_reports_from_checkpoint<R: GitRunner + ?Sized>(
         r.after = after_snap.or_else(|| r.before.clone());
         r.merge_mode = repo_cp.merge_mode;
         r.push_status = repo_cp.push_status;
-        if is_ahead_skip {
+        if is_ahead_skip && !repo_cp.noop_push {
             r.prev_target_oid = repo_cp.remote_target_oid.as_ref().map(ToString::to_string);
             r.new_target_oid = repo_cp
                 .new_target_oid
@@ -694,6 +707,7 @@ fn derive_checkpoint_board_hint(
         RepoCheckpointState::Pending => Some(RepoBoardHint::NotStarted),
         RepoCheckpointState::Skipped => match repo_cp.push_status {
             PushStatus::Pushed | PushStatus::RebasedAndPushed | PushStatus::SkippedNoRemote => None,
+            _ if repo_cp.noop_push && !repo_cp.push_declined => Some(RepoBoardHint::PlannedPush),
             _ if (!emit_finished || cp_state.is_awaiting_prepare_approval())
                 && repo_cp.skip_reason == Some(IssueCode::AlreadyMerged)
                 && repo_cp.ahead_of_remote =>
@@ -731,6 +745,9 @@ fn format_repo_checkpoint_detail(
             }
             PushStatus::SkippedNoRemote => {
                 Some(format!("skipped (no remote `{}`)", repo_cp.remote))
+            }
+            _ if repo_cp.noop_push && !repo_cp.push_declined => {
+                Some("ready to push (unchanged)".to_string())
             }
             _ if (!emit_finished || cp_state.is_awaiting_prepare_approval())
                 && repo_cp.skip_reason == Some(IssueCode::AlreadyMerged)

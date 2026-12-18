@@ -1,9 +1,10 @@
 <div align="center">
 
-![mogit](docs/assets/banner.svg)
+![mogit](https://raw.githubusercontent.com/BppleMan/mogit/main/docs/assets/banner.svg)
 
+[![CI](https://github.com/BppleMan/mogit/actions/workflows/ci.yml/badge.svg)](https://github.com/BppleMan/mogit/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/mogit.svg)](https://crates.io/crates/mogit)
-[![docs.rs](https://docs.rs/mogit/badge.svg)](https://docs.rs/mogit)
+[![docs.rs](https://docs.rs/mogit-core/badge.svg)](https://docs.rs/mogit-core)
 ![Rust 1.89+ (2024)](https://img.shields.io/badge/rust-1.89%2B%20(2024)-orange.svg)
 ![Git >= 2.38](https://img.shields.io/badge/git-%3E%3D%202.38-F05032.svg)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -16,9 +17,9 @@
 
 <div align="center">
 
-![mogit zero-checkout deploy demo](docs/assets/hero-deploy.svg)
+![mogit zero-checkout deploy demo](https://raw.githubusercontent.com/BppleMan/mogit/main/docs/assets/hero-deploy.svg)
 
-*`core` 与 `order-svc` 在 `feat/payment` 上保留未提交脏代码（`wip_fx.rs`、`wip_refund.rs`），直接后台完成跨仓对象库双父合并并按 `core → auth-svc → order-svc` 分层推送——**零 `stash`、零切分支、零 IDE 重建索引**（[原始 asciinema 录像](docs/assets/hero-deploy.cast)）。*
+*`core` 与 `order-svc` 在 `feat/payment` 上保留未提交脏代码（`wip_fx.rs`、`wip_refund.rs`），直接后台完成跨仓对象库双父合并并按 `core → auth-svc → order-svc` 分层推送——**零 `stash`、零切分支、零 IDE 重建索引**（[原始 asciinema 录像](https://raw.githubusercontent.com/BppleMan/mogit/main/docs/assets/hero-deploy.cast)）。*
 
 </div>
 
@@ -46,10 +47,10 @@
 
 ```bash
 # 从 crates.io 安装
-cargo install mogit
+cargo install --locked --version 0.1.0 mogit
 
 # 或在源码仓库根目录编译安装
-cargo install --path .
+cargo install --locked --path .
 ```
 
 ### 2. 30 秒接管多仓工作区
@@ -184,9 +185,9 @@ mogit deploy --resume --run-id <run_id>   # 或 deploy --abort --run-id <id>
 
 <div align="center">
 
-![mogit conflict rescue demo](docs/assets/conflict-rescue.svg)
+![mogit conflict rescue demo](https://raw.githubusercontent.com/BppleMan/mogit/main/docs/assets/conflict-rescue.svg)
 
-*3 仓发版仅 `pay-svc` 冲突 → 仅展开单仓 → 暂存后 `--resume` 一键续推并自动切回 `feat/pay`（[原始 asciinema 录像](docs/assets/conflict-rescue.cast)；暂停期间通用 Git 命令仍可自由执行）。*
+*3 仓发版仅 `pay-svc` 冲突 → 仅展开单仓 → 暂存后 `--resume` 一键续推并自动切回 `feat/pay`（[原始 asciinema 录像](https://raw.githubusercontent.com/BppleMan/mogit/main/docs/assets/conflict-rescue.cast)；暂停期间通用 Git 命令仍可自由执行）。*
 
 </div>
 
@@ -277,6 +278,8 @@ last_target = "test"
 last_profile = "default"
 ```
 
+`push_noop = "always"` 让 `deploy` 对已包含源提交且与远端同步的目标也执行一次普通推送，沿用审核、分层延迟与失败阻断。它不会制造空提交，也不会纳入缺少源分支的仓库。默认 `only_if_ahead` 跳过已同步的目标。只有实际存在的推送层之间才等待。
+
 *（单仓 `[[repos]]` 还支持可选 `default_branch = "main"`、`remote = "origin"` 覆盖；`[profiles.<name>]` 支持 `include_tags` / `exclude_tags` / `include_repos` / `exclude_repos`；`[flows.<name>].steps` 支持多步串联。）*
 
 ### 2. 配置对“通用 Git 透传”与“自有命令”的作用边界
@@ -311,10 +314,23 @@ last_profile = "default"
 `mogit` 原生为 Claude Code、Codex、Antigravity、Cursor 等 AI Agent 提供**零交互阻塞、零 ANSI 污染**的纯 CLI 协议：
 
 - **确定性机器模式**：前置 `--json`、`--jsonl` 或 `--non-interactive`（及非 TTY / `CI` 环境）自动注入 `GIT_TERMINAL_PROMPT=0`、`GIT_PAGER=cat`、`GIT_EDITOR=false`——缺必填参数或需拉起编辑器的命令立即明确报错，绝不挂起或静默空提交；前置参数报错亦返回合法 JSON 错误信封。
-- **一行命令挂载内置 Skill**（[skills/mogit/SKILL.md](skills/mogit/SKILL.md)，含前缀纪律、四步精确提交、`deploy --prepare` 两步验证与五级授权红线）：
-  ```bash
-  mkdir -p ~/.agents/skills && ln -s "$(pwd)/skills/mogit" ~/.agents/skills/mogit
-  ```
+
+### 安装 Agent Skill
+
+[标准 Skill 目录](skills/mogit/SKILL.md) 包含入口、代理元数据和三份参考手册。可用支持 Agent Skills 的客户端安装。
+
+```bash
+npx skills add BppleMan/mogit --skill mogit -g
+```
+
+要与 CLI 固定在同一发行版本，可在 Codex 中使用内置安装器。
+
+```bash
+python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
+  --repo BppleMan/mogit --ref v0.1.0 --path skills/mogit
+```
+
+离线安装可从 [GitHub Release](https://github.com/BppleMan/mogit/releases) 下载 `mogit-skill.zip`，核对 `SHA256SUMS`，将解压后的整个 `mogit/` 目录放入客户端的 skills 目录。只安装一份，升级时保留自己的修改。维护者见[发布流程](docs/releasing.md)。
 
 ### 双层退出码契约
 

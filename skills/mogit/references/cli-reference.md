@@ -67,7 +67,7 @@ mogit -C <ws> --json deploy --abort  [--run-id <ID>]
   - `--restore original|source|none`：覆盖 `policies.restore`（默认 `original`，还原切换过工作树的仓库；后台零检出 `no_worktree` 合并全程不切工作树）。
   - `--missing-branch skip|fail`：覆盖源分支缺失策略（若所有选中仓库都缺失源分支，无论 `skip` 还是 `fail` 均返回退出码 `3`；因缺源跳过的仓库即使目标分支上有未推草稿也**绝不会**进入本次推送候选集）。
 - **互斥运行与恢复模式**：
-  - **默认直接发布**：完成双轨合并后，仅对本次候选集合（`Merged` 或本次核验的 `AlreadyMerged + ahead_of_remote`）按 `effective_push_tier` 升序分层推送（人类终端下推前确认，`-y` 或机器模式下自动推；遇 `NonFastForward` 且 `rejected_push = "rebase_merges_once"` 且未重写远端历史时单次 `rebase --rebase-merges` 重试）。
+  - **默认直接发布**：完成双轨合并后，仅对本次候选集合（`Merged`、本次核验的 `AlreadyMerged + ahead_of_remote`，以及 `push_noop = "always"` 时已同步的有源仓）按 `effective_push_tier` 升序分层推送（人类终端下推前确认，`-y` 或机器模式下自动推；遇 `NonFastForward` 且 `rejected_push = "rebase_merges_once"` 且未重写远端历史时单次 `rebase --rebase-merges` 重试）。
   - **前置 `--dry-run`**：使用临时隔离对象库（`DryRunOdb`）执行完整预检与多步 `--flow` 虚拟推导，**绝不加锁，绝不创建或覆盖 `.mogit/runs/*.json` 与 `latest.json`**（即使预测冲突返回 `2` 也不会破坏既有 `latest.json`）。
   - **`--local-only`**（替代旧版 `mogit merge --from/--to`）：执行完整发布预检、免检出/工作树双轨合并、双父与包含关系校验及工作树还原后直接完成（`push_intent = false`，`checkpoint.resumable = false`，退出码 `0`）。若中途因 `--materialize-conflicts` 暂停，`deploy --resume` 继承本地完成意图，合并收口后不推送。
   - **`--prepare`**（两步外部测试/审核门禁）：

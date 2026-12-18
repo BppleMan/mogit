@@ -45,17 +45,11 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation = "https://docs.rs/mogit"
+documentation = "https://github.com/BppleMan/mogit/blob/main/docs/guide.md"
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
-exclude = [
-    ".claude/**",
-    ".idea/**",
-    "config.toml",
-    "docs/archive/**",
-    "docs/assets/**",
-]
+include = ["src/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "skills/mogit/**"]
 
 [[bin]]
 name = "mogit"

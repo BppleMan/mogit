@@ -28,13 +28,13 @@
 从 crates.io 安装：
 
 ```bash
-cargo install mogit
+cargo install --locked --version 0.1.0 mogit
 ```
 
 或在源码仓库根目录本地编译安装：
 
 ```bash
-cargo install --path .
+cargo install --locked --path .
 ```
 
 验证安装：
@@ -350,6 +350,8 @@ last_source = "feature/payment"
 last_target = "test"
 last_profile = "default"
 ```
+
+`push_noop = "always"` 让 `deploy` 对已包含源提交且与远端同步的目标也执行一次普通推送，沿用审核、分层延迟与失败阻断。它不会制造空提交，也不会纳入缺少源分支的仓库。默认 `only_if_ahead` 跳过已同步的目标。只有实际存在的推送层之间才等待。
 
 ### `.mogit/` 目录结构与 `.gitignore` 建议
 
